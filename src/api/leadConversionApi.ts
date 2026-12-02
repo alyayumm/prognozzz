@@ -1,4 +1,4 @@
-import { callReportApi } from "./reportApi";
+import { callReportApi, refreshReportData } from "./reportApi";
 
 export type LeadConversionRecord = {
   id: string;
@@ -27,6 +27,6 @@ export function loadLeadConversion(monthKey: string): Promise<LeadConversionSnap
   return callReportApi<LeadConversionSnapshot>("getLeadConversion", { monthKey });
 }
 
-export function refreshLeadConversion(fromDate: string, toDate: string, password: string): Promise<LeadConversionSnapshot> {
-  return callReportApi<LeadConversionSnapshot>("syncLeadConversion", { fromDate, toDate }, password);
+export function refreshLeadConversion(fromDate: string, toDate: string): Promise<LeadConversionSnapshot> {
+  return refreshReportData<LeadConversionSnapshot>("syncLeadConversion", { fromDate, toDate });
 }

@@ -23,11 +23,11 @@ function appFunction(name) {
 test('amo import refreshes the shared daily facts before reporting success', async () => {
   const calls = [];
   const sync = runInNewContext(`${appFunction('syncAmoCrmLeads')}; syncAmoCrmLeads;`, {
-    apiConfigured: true, writePassword: 'test',
+    apiConfigured: true,
     buildReportSyncPeriods, formatDay: value => value.slice(5),
     setIsSavingDaily: value => calls.push(value ? 'loading' : 'idle'),
     setSavedMessage: message => { if (message.includes('done')) calls.push('success'); },
-    callReportApi: async () => { calls.push('api'); return { message: 'done' }; },
+    refreshReportData: async () => { calls.push('api'); return { message: 'done' }; },
     refreshMainReportSnapshot: async () => { calls.push('fresh-daily-facts'); },
     getErrorMessage: error => error.message,
   });
@@ -38,13 +38,40 @@ test('amo import refreshes the shared daily facts before reporting success', asy
 test('a failed amo import rereads saved facts and cannot appear successful to the refresh button', async () => {
   const calls = [];
   const sync = runInNewContext(`${appFunction('syncAmoCrmLeads')}; syncAmoCrmLeads;`, {
-    apiConfigured: true, writePassword: 'test', setIsSavingDaily: () => {}, setSavedMessage: () => {},
+    apiConfigured: true, setIsSavingDaily: () => {}, setSavedMessage: () => {},
     buildReportSyncPeriods, formatDay: value => value.slice(5),
-    callReportApi: async () => { throw new Error('amo unavailable'); },
+    refreshReportData: async () => { throw new Error('amo unavailable'); },
     refreshMainReportSnapshot: async () => calls.push('refresh'), getErrorMessage: error => error.message,
   });
   await assert.rejects(sync('2026-10-01', '2026-10-21'), /amo unavailable/);
   assert.deepEqual(calls, ['refresh']);
+});
+
+test('public report refresh completes each amo period before PS and rereads saved facts without admin credentials', async () => {
+  const calls = [];
+  let active = false;
+  const sync = runInNewContext(`${appFunction('syncAmoCrmLeads')}; syncAmoCrmLeads;`, {
+    apiConfigured: true, buildReportSyncPeriods, formatDay: value => value.slice(5),
+    setIsSavingDaily: () => {}, setSavedMessage: () => {},
+    refreshReportData: async (action, payload) => {
+      assert.equal(active, false, 'an import must not overlap another import');
+      active = true;
+      calls.push([action, payload.fromDate, payload.toDate]);
+      await Promise.resolve();
+      active = false;
+      return { status: 'success', message: 'done' };
+    },
+    refreshMainReportSnapshot: async () => calls.push('fresh-daily-facts'),
+    getErrorMessage: error => error.message,
+  });
+  await sync('2026-11-26', '2026-11-30', '2026-11-01');
+  assert.deepEqual(calls, [
+    ['syncAmoCrmLeads', '2026-11-26', '2026-11-27'],
+    ['syncAmoCrmLeads', '2026-11-28', '2026-11-29'],
+    ['syncAmoCrmLeads', '2026-11-30', '2026-11-30'],
+    ['syncPsSales', '2026-11-01', '2026-11-30'],
+    'fresh-daily-facts',
+  ]);
 });
 
 test('post-import refresh requires the shared service data and rejects an empty snapshot', async () => {

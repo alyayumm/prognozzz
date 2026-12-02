@@ -1,4 +1,4 @@
-import { callReportApi } from "./reportApi";
+import { callReportApi, refreshReportData } from "./reportApi";
 
 export type DemandOutcomeMetric = "sales" | "losses" | "examGroups";
 export type DemandOutcomeCity = "МСК" | "СПБ" | "Все";
@@ -85,6 +85,6 @@ export function loadDemandOutcomes(): Promise<DemandOutcomeSnapshot> {
   return request;
 }
 
-export function refreshDemandOutcomes(password: string): Promise<DemandOutcomeSnapshot> {
-  return callReportApi<DemandOutcomeSnapshot>("syncDemandOutcomes", { includeExamGroups: true }, password).then(validateSnapshot);
+export function refreshDemandOutcomes(): Promise<DemandOutcomeSnapshot> {
+  return refreshReportData<DemandOutcomeSnapshot>("syncDemandOutcomes", { includeExamGroups: true }).then(validateSnapshot);
 }

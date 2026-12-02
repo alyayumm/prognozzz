@@ -21,7 +21,6 @@ import "./lead-conversion.css";
 type ContainerProps = {
   selectedMonthKey: string;
   selectedScope: LeadConversionScope;
-  writePassword: string;
   canRefresh: boolean;
   todayIso: string;
 };
@@ -51,7 +50,7 @@ function formatUpdatedAt(value: string): string {
   }).format(date);
 }
 
-export default function LeadConversionView({ selectedMonthKey, selectedScope, writePassword, canRefresh, todayIso }: ContainerProps) {
+export default function LeadConversionView({ selectedMonthKey, selectedScope, canRefresh, todayIso }: ContainerProps) {
   const [snapshot, setSnapshot] = useState<LeadConversionSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -86,7 +85,7 @@ export default function LeadConversionView({ selectedMonthKey, selectedScope, wr
     setRefreshing(true);
     setError("");
     try {
-      const next = await refreshLeadConversion(refreshRange.fromDate, refreshRange.toDate, writePassword);
+      const next = await refreshLeadConversion(refreshRange.fromDate, refreshRange.toDate);
       if (requestId.current === id) setSnapshot(next);
     } catch (cause) {
       if (requestId.current === id) setError(errorText(cause));
@@ -138,7 +137,7 @@ export function LeadConversionDashboard({ snapshot, loading, refreshing, error, 
           </div>
         </div>
         <button className="select-button lead-conversion-refresh" type="button" onClick={onRefresh} disabled={!canRefresh || loading || refreshing}
-          title={futureMonth ? "Будущий месяц ещё нельзя загрузить" : !canRefresh ? "Для обновления нужен доступ к общей записи и подключённый Roistat" : "Загрузить переходы и лиды выбранного месяца из Roistat"}
+          title={futureMonth ? "Будущий месяц ещё нельзя загрузить" : !canRefresh ? "Для обновления нужен подключённый Roistat" : "Загрузить переходы и лиды выбранного месяца из Roistat"}
           aria-busy={refreshing}>
           <RefreshCw size={16} />{refreshing ? "Обновляю…" : "Обновить Roistat"}
         </button>

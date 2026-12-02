@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
+import { createReportRefreshServices } from './helpers/report-refresh-services.mjs';
 
 const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8');
 function integration(failPs = false) {
@@ -49,17 +50,20 @@ test('a failed PS read preserves both saved city sales and amo qualification fac
 });
 
 test('PS refresh is protected by the same report password as other shared writes', () => {
-  const modules = ['Wordstat.gs', 'PsSales.gs', 'LeadConversion.gs'].map(file => readFileSync(new URL('../apps-script/' + file, import.meta.url), 'utf8')).join('\n');
+  const modules = ['Wordstat.gs', 'PsSales.gs', 'LeadConversion.gs', 'PublicRefresh.gs'].map(file => readFileSync(new URL('../apps-script/' + file, import.meta.url), 'utf8')).join('\n');
+  const refresh = createReportRefreshServices();
   const api = runInNewContext(`${source}\n${modules}
     let writes = 0;
     ensureServiceSheets_ = () => {};
     verifyPassword_ = password => password === 'allowed';
     jsonResponse = value => value;
-    syncMainPsSales_ = () => { writes++; return { source: 'PS' }; };
+    syncMainPsSales_ = () => { assertRefreshHandlerUnlocked(); writes++; return { source: 'PS' }; };
     ({ request: body => doPost({ postData: { contents: JSON.stringify(body) } }), writes: () => writes });
-  `);
-  assert.equal(api.request({ action: 'syncPsSales' }).ok, false);
+  `, refresh.services);
+  const rejected = api.request({ action: 'syncPsSales' });
+  assert.equal(rejected.ok, false); assert.match(rejected.error, /пароль/);
   assert.equal(api.writes(), 0);
+  assert.equal(refresh.state.lockAttempts, 0); assert.equal(refresh.state.propertyWrites, 0);
   assert.equal(api.request({ action: 'syncPsSales', password: 'allowed' }).ok, true);
   assert.equal(api.writes(), 1);
 });

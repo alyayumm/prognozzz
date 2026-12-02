@@ -1,4 +1,4 @@
-import { callReportApi } from "./reportApi";
+import { callReportApi, refreshReportData } from "./reportApi";
 
 export interface WordstatDemandRecord {
   month: string;
@@ -33,6 +33,6 @@ export function loadWordstatDemand(): Promise<WordstatDemandSnapshot> {
   return request;
 }
 
-export function refreshWordstatDemand(password: string): Promise<WordstatDemandSnapshot> {
-  return callReportApi<WordstatDemandSnapshot>("syncWordstatDemand", {}, password);
+export function refreshWordstatDemand(): Promise<WordstatDemandSnapshot> {
+  return refreshReportData<WordstatDemandSnapshot>("syncWordstatDemand");
 }

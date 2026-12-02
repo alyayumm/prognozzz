@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
+import { createReportRefreshServices } from './helpers/report-refresh-services.mjs';
 
 const source = ['SchoolRegistry.gs', 'LeadConversion.gs'].map(file => readFileSync(new URL('../apps-script/' + file, import.meta.url), 'utf8')).join('\n');
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -240,19 +241,22 @@ test('old ten-column caches are enriched read-only from registry without calling
 });
 
 test('public conversion reads skip unrelated setup and shared sync always requires the report password', () => {
-  const modules = ['AppsScript.gs', 'Wordstat.gs', 'PsSales.gs'].map(file => readFileSync(new URL('../apps-script/' + file, import.meta.url), 'utf8')).join('\n');
+  const modules = ['AppsScript.gs', 'Wordstat.gs', 'PsSales.gs', 'PublicRefresh.gs'].map(file => readFileSync(new URL('../apps-script/' + file, import.meta.url), 'utf8')).join('\n');
+  const refresh = createReportRefreshServices();
   const api = runInNewContext(`${modules}\n${source}\n
     let syncs = 0;
     ensureServiceSheets_ = () => { throw new Error('Unrelated setup must not run'); };
     verifyPassword_ = password => password === 'allowed';
     jsonResponse = value => value;
     getLeadConversion_ = () => ({ records: [], configured: true });
-    syncLeadConversion_ = () => { syncs++; return { updated: 1 }; };
+    syncLeadConversion_ = () => { assertRefreshHandlerUnlocked(); syncs++; return { updated: 1 }; };
     ({ request: body => doPost({ postData: { contents: JSON.stringify(body) } }), syncs: () => syncs });
-  `);
+  `, refresh.services);
   assert.equal(api.request({ action: 'getLeadConversion', payload: { monthKey: '2026-10' } }).ok, true);
-  assert.equal(api.request({ action: 'syncLeadConversion' }).ok, false);
+  const rejected = api.request({ action: 'syncLeadConversion' });
+  assert.equal(rejected.ok, false); assert.match(rejected.error, /пароль/);
   assert.equal(api.syncs(), 0);
+  assert.equal(refresh.state.lockAttempts, 0); assert.equal(refresh.state.propertyWrites, 0);
   assert.equal(api.request({ action: 'syncLeadConversion', password: 'allowed' }).ok, true);
   assert.equal(api.syncs(), 1);
 });

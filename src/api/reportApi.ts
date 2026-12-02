@@ -6,6 +6,7 @@ const defaultEndpoint =
   "https://script.google.com/macros/s/AKfycbxQSYUaFmhVdmZ1JKruN2AS0hV7TidbKaXAKXEx0REXmNmvYqIq39YniEyrY8Kes2F7fA/exec";
 
 type ApiAction =
+  | "refreshReportData"
   | "getMonths"
   | "getMonthData"
   | "createMonth"
@@ -42,6 +43,23 @@ type ApiAction =
   | "getDemandOutcomes"
   | "syncDemandOutcomes"
   | "verifyPassword";
+
+const publicRefreshActions = [
+  "syncAmoCrmLeads",
+  "syncPsSales",
+  "syncWordstatDemand",
+  "syncDemandOutcomes",
+  "syncLeadConversion",
+] as const;
+
+export type PublicRefreshAction = (typeof publicRefreshActions)[number];
+
+export function refreshReportData<T>(action: PublicRefreshAction, payload: unknown = {}): Promise<T> {
+  if (!publicRefreshActions.includes(action)) {
+    throw new Error("Это действие нельзя выполнить через обновление отчёта.");
+  }
+  return callReportApi<T>("refreshReportData", { action, payload }, "");
+}
 
 export function isReportApiConfigured(): boolean {
   return Boolean(getReportApiEndpoint());

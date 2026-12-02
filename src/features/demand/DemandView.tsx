@@ -11,7 +11,7 @@ import { buildDemandYearSeries, MONTH_LABELS } from "../../lib/wordstatDemand";
 import DemandComparison from "./DemandComparison";
 import "./demand.css";
 
-type DemandViewProps = { writePassword: string; canRefresh: boolean };
+type DemandViewProps = { canRefresh: boolean };
 type DemandCity = WordstatDemandRecord["city"];
 type DemandYearSeries = { year: number; values: (number | null)[] };
 type ChartSize = { width: number; height: number };
@@ -67,7 +67,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Не удалось загрузить данные Wordstat. Попробуйте ещё раз.";
 }
 
-export default function DemandView({ writePassword, canRefresh }: DemandViewProps) {
+export default function DemandView({ canRefresh }: DemandViewProps) {
   const [snapshot, setSnapshot] = useState<WordstatDemandSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -125,7 +125,7 @@ export default function DemandView({ writePassword, canRefresh }: DemandViewProp
   const apiError = error || (snapshot?.status === "error" ? snapshot.connectionMessage : "");
   const latestMonth = records.reduce((latest, record) => record.city === city && record.month > latest ? record.month : latest, "");
   const lastSyncedAt = formatSyncedAt(snapshot?.lastSyncedAt ?? "");
-  const refreshHelp = !configured ? "Обновление станет доступно после подключения Wordstat." : !canRefresh ? "Для обновления войдите с правами редактора отчёта." : "";
+  const refreshHelp = !configured ? "Обновление станет доступно после подключения таблицы спроса." : !canRefresh ? "Общий отчёт пока не подключён." : "";
   const warnings = [...new Set(snapshot?.warnings ?? [])].filter((warning) => warning && warning !== apiError);
 
   async function fetchDemand(forceRefresh: boolean) {
@@ -134,7 +134,7 @@ export default function DemandView({ writePassword, canRefresh }: DemandViewProp
     setError("");
     if (forceRefresh) setRefreshing(true); else setLoading(true);
     try {
-      const result = await (forceRefresh ? refreshWordstatDemand(writePassword) : loadWordstatDemand());
+      const result = await (forceRefresh ? refreshWordstatDemand() : loadWordstatDemand());
       if (id === requestId.current) {
         if (result.status === "error" && !result.records.length && snapshot?.records.length) setError(result.connectionMessage || "Не удалось обновить спрос. Сохранена последняя успешная история.");
         else setSnapshot(result);
@@ -172,7 +172,7 @@ export default function DemandView({ writePassword, canRefresh }: DemandViewProp
         </div>}
       </div>
 
-      <div hidden={analysisMode !== "comparison"}><DemandComparison demandRecords={records} writePassword={writePassword} canRefresh={canRefresh} /></div>
+      <div hidden={analysisMode !== "comparison"}><DemandComparison demandRecords={records} canRefresh={canRefresh} /></div>
 
       <div className="demand-seasonality-view" hidden={analysisMode !== "seasonality"}>
       <section className="demand-panel demand-controls" aria-label="Настройки спроса">
@@ -186,8 +186,8 @@ export default function DemandView({ writePassword, canRefresh }: DemandViewProp
           ))}
         </div>
         <div className="demand-refresh-control">
-          <button className="select-button demand-refresh-button" type="button" disabled={busy || !configured || !canRefresh} aria-describedby={refreshHelp ? refreshHelpId : undefined} title={refreshHelp || (sheetSource ? "Прочитать текущую месячную историю из таблицы" : "Загрузить свежие данные Wordstat")} onClick={() => void fetchDemand(true)}>
-            <RefreshCw size={16} aria-hidden="true" />{refreshing ? "Обновляем…" : loading ? "Загрузка…" : sheetSource ? "Обновить из таблицы" : "Обновить из Wordstat"}
+          <button className="select-button demand-refresh-button" type="button" disabled={busy || !configured || !canRefresh} aria-describedby={refreshHelp ? refreshHelpId : undefined} title={refreshHelp || "Прочитать текущую месячную историю из таблицы"} onClick={() => void fetchDemand(true)}>
+            <RefreshCw size={16} aria-hidden="true" />{refreshing ? "Обновляем…" : loading ? "Загрузка…" : "Обновить из таблицы"}
           </button>
           {refreshHelp ? <small id={refreshHelpId}>{refreshHelp}</small> : lastSyncedAt ? <small>Обновлено {lastSyncedAt} МСК</small> : null}
         </div>
@@ -247,7 +247,7 @@ export default function DemandView({ writePassword, canRefresh }: DemandViewProp
               {loading ? <><div className="demand-skeleton demand-skeleton-title" /><div className="demand-skeleton demand-skeleton-copy" /><span className="demand-sr-only">Загружаем данные спроса</span></> : <>
                 <BarChart3 size={26} aria-hidden="true" />
                 <strong>{apiError ? "Данные спроса пока недоступны" : !configured ? "Подключите Wordstat, чтобы увидеть сезонность" : "Помесячные данные ещё не загружены"}</strong>
-                <p>{apiError ? "Повторите загрузку. После успешного обновления здесь появится график." : !configured ? "Здесь появятся реальные данные по запросу «автошкола» для Москвы и Санкт-Петербурга." : sheetSource ? "Загрузите месячную историю через меню Wordstat в таблице, затем нажмите «Обновить из таблицы»." : "Нажмите «Обновить из Wordstat», чтобы загрузить историю спроса."}</p>
+                <p>{apiError ? "Повторите загрузку. После успешного обновления здесь появится график." : !configured ? "Здесь появятся реальные данные по запросу «автошкола» для Москвы и Санкт-Петербурга." : "Добавьте месячную историю в таблицу спроса, затем нажмите «Обновить из таблицы»."}</p>
               </>}
             </div>}
             {hasData && !hasSelectedData && <div className="demand-chart-empty" role="status"><strong>Выберите год для сравнения</strong><p>Нажмите на год над графиком, чтобы показать его линию.</p></div>}

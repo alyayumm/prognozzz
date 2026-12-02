@@ -13,9 +13,9 @@ const snapshot = () => ({ status: 'ready', warnings: [], records: [
   { key: 'sales', url: 'https://docs.google.com/spreadsheets/d/18AsqW5bhWTTsMYKqWH73AC335llbGlggSA0tGRUEkyw/edit?gid=1815158623', sheetName: 'Договоры', sheetId: 1815158623, status: 'ready', readAt: '2026-11-06T07:00:00Z', fromMonth: '2020-01', toMonth: '2026-10', warnings: [] },
   { key: 'losses', url: 'https://docs.google.com/spreadsheets/d/1h0cg9NzgfhN_THJBrelCWeMEYMGCqbSoBMFpVAM01-M/edit?gid=104', sheetName: 'Сводка по месяцам', sheetId: 104, status: 'ready', readAt: '2026-11-06T07:00:00Z', fromMonth: '2025-11', toMonth: '2026-09', warnings: [] },
 ] });
-function api(call) {
+function api(call, refresh = call) {
   const exports = {};
-  runInNewContext(`(function(exports, require) {${js}\n})`, {})(exports, () => ({ callReportApi: call }));
+  runInNewContext(`(function(exports, require) {${js}\n})`, {})(exports, () => ({ callReportApi: call, refreshReportData: refresh }));
   return exports;
 }
 
@@ -24,7 +24,17 @@ test('demand API preserves observed zero, independent sources and source status'
   value.status = 'partial'; value.sources[1].status = 'cached';
   const client = api(async () => value);
   assert.equal(await client.loadDemandOutcomes(), value);
-  assert.equal((await client.refreshDemandOutcomes('test')).records[0].count, 0);
+  assert.equal((await client.refreshDemandOutcomes()).records[0].count, 0);
+});
+
+test('refreshing comparison tables always uses the public refresh path and includes SPB exam groups', async () => {
+  const calls = [];
+  const client = api(
+    async () => { throw new Error('refresh must not reuse a read'); },
+    async (...args) => { calls.push(args); return snapshot(); },
+  );
+  await client.refreshDemandOutcomes();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['syncDemandOutcomes', { includeExamGroups: true }]]);
 });
 
 test('bad snapshots and unsafe source destinations reject rather than replace the displayed snapshot', async () => {
@@ -79,7 +89,7 @@ test('new clients opt into SPB exam groups while accepting a legacy two-source b
   const calls = [];
   const client = api(async (...args) => { calls.push(args); return calls.length === 1 ? snapshot() : withExamGroups(); });
   assert.equal((await client.loadDemandOutcomes()).sources.length, 2);
-  assert.equal((await client.refreshDemandOutcomes('test')).records.at(-1).count, 339);
+  assert.equal((await client.refreshDemandOutcomes()).records.at(-1).count, 339);
   assert.equal(calls[0][1].includeExamGroups, true);
   assert.equal(calls[1][1].includeExamGroups, true);
 });

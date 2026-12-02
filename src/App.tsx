@@ -27,7 +27,7 @@ import {
   monthConfigs as seedMonthConfigs,
   seedEvents,
 } from "./data/dashboardMock";
-import { callReportApi, getReportApiEndpoint } from "./api/reportApi";
+import { callReportApi, getReportApiEndpoint, refreshReportData } from "./api/reportApi";
 import { buildReportSyncPeriods, getMainReportSyncFromDate, type ReportSyncPeriod } from "./api/reportSyncPeriods";
 import { loadPublicSheetSnapshot } from "./api/publicSheetApi";
 import { isEventMapEvent, mergeEventMapEvents } from "./api/eventMapApi";
@@ -817,11 +817,6 @@ export default function App() {
       setSavedMessage("amoCRM нельзя загрузить в локальном режиме: нужен Apps Script URL.");
       return;
     }
-    if (!writePassword) {
-      setSavedMessage("Для импорта amoCRM введите пароль админки.");
-      return;
-    }
-
     const periods = buildReportSyncPeriods(fromDate, toDate);
     const periodLabel = (period: ReportSyncPeriod) => `${formatDay(period.fromDate)}–${formatDay(period.toDate)}`;
     const requestedLabel = periodLabel({ fromDate, toDate });
@@ -846,7 +841,7 @@ export default function App() {
       for (const [index, period] of periods.entries()) {
         activePeriod = period;
         setSavedMessage(`Обновляю отчёт: ${index + 1}/${periods.length} · ${periodLabel(period)}. Лиды и квалы — amoCRM, продажи — ПС.`);
-        const result = await callReportApi<AmoCrmSyncResult & { warnings?: string[] }>("syncAmoCrmLeads", period, writePassword);
+        const result = await refreshReportData<AmoCrmSyncResult & { warnings?: string[] }>("syncAmoCrmLeads", period);
         if (result.status === "error") throw new Error(result.message || "Сервер не завершил обновление периода.");
         completedPeriods += 1;
         lastCompletedPeriod = period;
@@ -856,7 +851,7 @@ export default function App() {
       if (paymentPeriod) {
         paymentRefreshStarted = true;
         setSavedMessage(`Обновляю оплаты ПС за ${periodLabel(paymentPeriod)}. amoCRM: завершено ${completedPeriods}/${periods.length} периодов.`);
-        const result = await callReportApi<{ status: "success" | "warning" | "error"; message?: string; warnings?: string[] }>("syncPsSales", paymentPeriod, writePassword);
+        const result = await refreshReportData<{ status: "success" | "warning" | "error"; message?: string; warnings?: string[] }>("syncPsSales", paymentPeriod);
         if (result.status === "error") throw new Error(result.message || "Сервер не завершил обновление оплат ПС.");
         paymentServerMessage = result.message || "Оплаты обновлены.";
         if (result.status === "warning" && Array.isArray(result.warnings)) result.warnings.forEach((warning) => { if (warning) warnings.add(warning); });
@@ -1040,7 +1035,7 @@ export default function App() {
             });
           } : undefined}
           isRefreshing={isSavingDaily}
-          canRefreshAmo={Boolean(getSalesDepartmentSyncToDate(selectedMonthConfig))}
+          canRefreshAmo={apiConfigured && Boolean(getSalesDepartmentSyncToDate(selectedMonthConfig))}
           showReportFilters={mode !== "demand"}
           showTrafficMode={mode !== "leadConversion"}
           showFactStatus={mode !== "leadConversion"}
@@ -1157,14 +1152,13 @@ export default function App() {
               />
             )}
             {mode === "demand" && (
-              <DemandView writePassword={writePassword} canRefresh={apiConfigured && Boolean(writePassword)} />
+              <DemandView canRefresh={apiConfigured} />
             )}
             {mode === "leadConversion" && (
               <LeadConversionView
                 selectedMonthKey={selectedMonthKey}
                 selectedScope={selectedScope}
-                writePassword={writePassword}
-                canRefresh={apiConfigured && Boolean(writePassword)}
+                canRefresh={apiConfigured}
                 todayIso={todayIso}
               />
             )}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
+import { createReportRefreshServices } from './helpers/report-refresh-services.mjs';
 
 const directory = new URL('../apps-script/', import.meta.url);
 const source = readdirSync(directory).filter(name => name.endsWith('.gs'))
@@ -82,15 +83,18 @@ test('filter counts route checks the password before its read-only handler and a
 
 test('apply filter facts stays password-protected and delegates locking to its write handler', () => {
   let calls = 0;
-  const forbidden = () => { throw new Error('Unexpected service setup or outer run lock'); };
+  const forbidden = () => { throw new Error('Unexpected service setup'); };
+  const refresh = createReportRefreshServices();
   const post = runInNewContext(`${source}
     ensureServiceSheets_ = forbidden;
     verifyPassword_ = password => password === 'test-pass';
-    amoApplyQualificationFilterFacts_ = () => { called(); return {applied: true}; };
+    amoApplyQualificationFilterFacts_ = () => { assertRefreshHandlerUnlocked(); called(); return {applied: true}; };
     jsonResponse = value => value;
-    doPost;`, {forbidden, called: () => {calls++;}, LockService: {getScriptLock: forbidden}, PropertiesService: {getScriptProperties: forbidden}});
+    doPost;`, {forbidden, called: () => {calls++;}, ...refresh.services});
   const invoke = password => post({postData: {contents: JSON.stringify({action: 'syncAmoCrmMonth', password, payload: {phase: 'applyFilterFacts'}})}});
-  assert.equal(invoke('wrong').ok, false); assert.equal(calls, 0);
+  const rejected = invoke('wrong');
+  assert.equal(rejected.ok, false); assert.match(rejected.error, /пароль/); assert.equal(calls, 0);
+  assert.equal(refresh.state.lockAttempts, 0); assert.equal(refresh.state.propertyWrites, 0);
   const accepted = invoke('test-pass');
   assert.equal(accepted.ok, true); assert.equal(accepted.data.applied, true); assert.equal(calls, 1);
 });

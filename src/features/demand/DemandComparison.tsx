@@ -7,7 +7,7 @@ import { MONTH_LABELS } from "../../lib/wordstatDemand";
 import DemandDynamics from "./DemandDynamics";
 import "./demandComparison.css";
 
-type Props = { demandRecords: WordstatDemandRecord[]; writePassword: string; canRefresh: boolean };
+type Props = { demandRecords: WordstatDemandRecord[]; canRefresh: boolean };
 type ChartConfiguration = {
   id: string; title: string; summary: string; height: number;
   spec: { type: "line"; x: string; y: [string, ...string[]]; xScale: "category"; xOrder: string[]; yLabel: string; startAtZero: boolean; showLegend: boolean; colors: Record<string, string>; valueFormat: { style: "percent" | "decimal"; maximumFractionDigits: number } };
@@ -55,7 +55,7 @@ function ComparisonChart({ config }: { config: ChartConfiguration }) {
   return <div className="demand-comparison-chart-frame"><div ref={container} className="demand-comparison-chart" aria-label={config.summary} />{error && <p role="alert" className="demand-comparison-chart-error">{error}</p>}</div>;
 }
 
-export default function DemandComparison({ demandRecords, writePassword, canRefresh }: Props) {
+export default function DemandComparison({ demandRecords, canRefresh }: Props) {
   const [snapshot, setSnapshot] = useState<DemandOutcomeSnapshot | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -105,13 +105,13 @@ export default function DemandComparison({ demandRecords, writePassword, canRefr
     rows: comparison.months.map((row) => ({ month: row.label, "Спрос": row.plotDemand, "Продажи": row.plotSales, "Сливы": row.plotLosses })),
   }), [comparison, city, year, mode]);
 
-  async function reload(refresh: boolean) {
-    if (busy || (refresh && !canRefresh)) return;
+  async function reload() {
+    if (busy || !canRefresh) return;
     const id = ++requestId.current;
     setBusy(true);
     setError("");
     try {
-      const result = await (refresh ? refreshDemandOutcomes(writePassword) : loadDemandOutcomes());
+      const result = await refreshDemandOutcomes();
       if (id !== requestId.current) return;
       setSnapshot((previous) => preserveDemandOutcomeSources(previous, result));
     } catch (reason: unknown) {
@@ -124,7 +124,7 @@ export default function DemandComparison({ demandRecords, writePassword, canRefr
       <div className="demand-comparison-intro"><h2>Количество и отношение к спросу</h2><p>Выберите город, показатель и годы. Спрос, продажи и сливы остаются отдельными величинами.{showExamGroups && " Для СПб доступны заявленные группы ГИБДД на практику."}</p></div>
       <div className="demand-comparison-fields">
         <label htmlFor={cityId}>Город<select id={cityId} value={city} onChange={(event) => setCity(event.target.value as DemandComparisonCity)}><option value="Все">Москва + СПб</option><option value="МСК">Москва</option><option value="СПБ">Санкт-Петербург</option></select></label>
-        <button className="select-button demand-comparison-refresh" type="button" disabled={busy} onClick={() => void reload(canRefresh)}><RefreshCw size={15} aria-hidden="true" />{busy ? "Загрузка…" : canRefresh ? "Обновить таблицы" : "Перечитать данные"}</button>
+        <button className="select-button demand-comparison-refresh" type="button" disabled={busy || !canRefresh} title={canRefresh ? "Загрузить продажи, сливы и группы ГИБДД из таблиц" : "Общий отчёт пока не подключён"} onClick={() => void reload()}><RefreshCw size={15} aria-hidden="true" />{busy ? "Загрузка…" : "Обновить таблицы"}</button>
       </div>
     </section>
 

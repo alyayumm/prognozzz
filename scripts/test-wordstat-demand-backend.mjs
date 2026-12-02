@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
+import { createReportRefreshServices } from './helpers/report-refresh-services.mjs';
 
 const source = readFileSync(new URL('../apps-script/Wordstat.gs', import.meta.url), 'utf8');
 const headers = ['id', 'month', 'city', 'regionId', 'count', 'share', 'updatedAt'];
@@ -224,19 +225,23 @@ test('provider transport errors are sanitized and do not overwrite cache', () =>
 test('public demand reads work independently, but forced provider refresh requires the report password', () => {
   const routerSource = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8')
     + '\n' + readFileSync(new URL('../apps-script/PsSales.gs', import.meta.url), 'utf8')
-    + '\n' + readFileSync(new URL('../apps-script/LeadConversion.gs', import.meta.url), 'utf8');
+    + '\n' + readFileSync(new URL('../apps-script/LeadConversion.gs', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('../apps-script/PublicRefresh.gs', import.meta.url), 'utf8');
+  const refresh = createReportRefreshServices();
   const api = runInNewContext(`${routerSource}\n${source}
     let refreshes = 0;
     ensureServiceSheets_ = () => { throw new Error('Unrelated report setup must not run'); };
     verifyPassword_ = password => password === 'allowed';
     jsonResponse = value => value;
     getWordstatDemand_ = () => ({ configured: false });
-    syncWordstatDemand_ = () => { refreshes++; return { status: 'ready' }; };
+    syncWordstatDemand_ = () => { assertRefreshHandlerUnlocked(); refreshes++; return { status: 'ready' }; };
     ({ request: body => doPost({ postData: { contents: JSON.stringify(body) } }), refreshes: () => refreshes });
-  `);
+  `, refresh.services);
   assert.equal(api.request({ action: 'getWordstatDemand' }).data.configured, false);
-  assert.equal(api.request({ action: 'syncWordstatDemand' }).ok, false);
+  const rejected = api.request({ action: 'syncWordstatDemand' });
+  assert.equal(rejected.ok, false); assert.match(rejected.error, /пароль/);
   assert.equal(api.refreshes(), 0);
+  assert.equal(refresh.state.lockAttempts, 0); assert.equal(refresh.state.propertyWrites, 0);
   assert.equal(api.request({ action: 'syncWordstatDemand', password: 'allowed' }).ok, true);
   assert.equal(api.refreshes(), 1);
 });

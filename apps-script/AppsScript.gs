@@ -392,9 +392,9 @@ function doPost(e) {
       return jsonResponse({ ok: true, data: verifyPassword_(request.password) });
     }
 
-    const independentActions = ['getMonths', 'getSalesDepartmentDashboard', 'getWordstatDemand', 'syncWordstatDemand', 'getDemandOutcomes', 'syncDemandOutcomes', 'getLeadConversion', 'syncLeadConversion', 'syncAmoCrmMonth'];
-    if (independentActions.indexOf(action) < 0) {
-      ensureServiceSheets_();
+    if (action === 'refreshReportData') {
+      publicRefreshObject_(request, ['action', 'password', 'payload']);
+      return jsonResponse({ ok: true, data: refreshReportData_(request.payload) });
     }
 
     const routes = {
@@ -437,7 +437,7 @@ function doPost(e) {
       syncLeadConversion: syncLeadConversion_,
     };
 
-    if (!routes[action]) {
+    if (!Object.prototype.hasOwnProperty.call(routes, action)) {
       throw new Error('Неизвестное действие: ' + action);
     }
 
@@ -446,7 +446,14 @@ function doPost(e) {
       throw new Error('Неверный пароль админки');
     }
 
-    return jsonResponse({ ok: true, data: routes[action](payload) });
+    const invoke = () => {
+      const independentActions = ['getMonths', 'getSalesDepartmentDashboard', 'getWordstatDemand', 'syncWordstatDemand', 'getDemandOutcomes', 'syncDemandOutcomes', 'getLeadConversion', 'syncLeadConversion', 'syncAmoCrmMonth'];
+      if (independentActions.indexOf(action) < 0) ensureServiceSheets_();
+      return routes[action](payload);
+    };
+    const data = writeActions.indexOf(action) >= 0 && reportRefreshNeedsLease_(action, payload)
+      ? withReportRefreshLease_(action, payload, invoke) : invoke();
+    return jsonResponse({ ok: true, data: data });
   } catch (error) {
     return jsonResponse({ ok: false, error: error.message || String(error) });
   }

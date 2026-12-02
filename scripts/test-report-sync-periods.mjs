@@ -142,10 +142,15 @@ function harness(api, refresh = async () => {}) {
   const messages = [];
   const loading = [];
   const sync = runInNewContext(`${syncJs};syncAmoCrmLeads;`, {
-    apiConfigured: true, writePassword: 'test-password', buildReportSyncPeriods,
+    apiConfigured: true, writePassword: 'stale-editor-password', buildReportSyncPeriods,
     formatDay: (value) => `${value.slice(8, 10)}.${value.slice(5, 7)}`,
     setIsSavingDaily: (value) => loading.push(value), setSavedMessage: (value) => messages.push(value),
-    callReportApi: api, refreshMainReportSnapshot: refresh, getErrorMessage: (error) => error.message,
+    callReportApi: () => { throw new Error('refresh must not use the administrative API path'); },
+    refreshReportData: (...args) => {
+      assert.equal(args.length, 2, 'public refresh must not forward the saved editor password');
+      return api(...args);
+    },
+    refreshMainReportSnapshot: refresh, getErrorMessage: (error) => error.message,
   });
   return { sync, messages, loading };
 }
@@ -160,9 +165,9 @@ test('current-month catch-up refreshes all month payments after the amo interval
   }, async () => calls.push('read'));
   await h.sync('2026-11-12', '2026-11-15', '2026-11-01');
   assert.deepEqual(calls, [
-    { action: 'syncAmoCrmLeads', fromDate: '2026-11-12', toDate: '2026-11-13', password: 'test-password' },
-    { action: 'syncAmoCrmLeads', fromDate: '2026-11-14', toDate: '2026-11-15', password: 'test-password' },
-    { action: 'syncPsSales', fromDate: '2026-11-01', toDate: '2026-11-15', password: 'test-password' }, 'read',
+    { action: 'syncAmoCrmLeads', fromDate: '2026-11-12', toDate: '2026-11-13', password: undefined },
+    { action: 'syncAmoCrmLeads', fromDate: '2026-11-14', toDate: '2026-11-15', password: undefined },
+    { action: 'syncPsSales', fromDate: '2026-11-01', toDate: '2026-11-15', password: undefined }, 'read',
   ]);
   assert.match(h.messages.at(-1), /PS month refreshed/);
   assert.match(h.messages.at(-1), /PS payments pending today/);
@@ -199,7 +204,7 @@ test('a failed amo interval prevents the optional full-month payment refresh', a
   assert.deepEqual(calls, ['syncAmoCrmLeads', 'read']);
 });
 
-test('the actual refresh waits for each interval, keeps credentials and reads the report once after all writes', async () => {
+test('the actual refresh waits for each interval, omits editor credentials and reads the report once after all writes', async () => {
   let releaseFirst;
   const firstFinished = new Promise((resolve) => { releaseFirst = resolve; });
   const calls = [];
@@ -213,9 +218,9 @@ test('the actual refresh waits for each interval, keeps credentials and reads th
   releaseFirst();
   await result;
   assert.deepEqual(calls, [
-    { action: 'syncAmoCrmLeads', fromDate: '2026-10-01', toDate: '2026-10-02', password: 'test-password' },
-    { action: 'syncAmoCrmLeads', fromDate: '2026-10-03', toDate: '2026-10-04', password: 'test-password' },
-    { action: 'syncAmoCrmLeads', fromDate: '2026-10-05', toDate: '2026-10-05', password: 'test-password' }, 'read',
+    { action: 'syncAmoCrmLeads', fromDate: '2026-10-01', toDate: '2026-10-02', password: undefined },
+    { action: 'syncAmoCrmLeads', fromDate: '2026-10-03', toDate: '2026-10-04', password: undefined },
+    { action: 'syncAmoCrmLeads', fromDate: '2026-10-05', toDate: '2026-10-05', password: undefined }, 'read',
   ]);
   assert.match(h.messages.at(-1), /01\.10.*05\.10/);
   assert.match(h.messages.at(-1), /PS coverage through 2026-10-05/);
