@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { createReportModelLoader } from './helpers/report-model.mjs';
 
 const root = new URL('../', import.meta.url);
-const main = readFileSync(new URL('apps-script/AppsScript.gs', root), 'utf8');
+const main = readFileSync(new URL('apps-script/AppsScript.gs', root), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }';
 const traffic = readFileSync(new URL('apps-script/AmoTrafficSales.gs', root), 'utf8');
 const appSource = readFileSync(new URL('src/App.tsx', root), 'utf8');
 const appTree = ts.createSourceFile('App.tsx', appSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -14,6 +14,7 @@ const load = createReportModelLoader();
 const metrics = load('src/lib/metrics.ts');
 const report = load('src/utils/report.ts');
 const ps = load('src/lib/psSales.ts');
+const basis = load('src/lib/salesDateBasis.ts');
 const plain = value => JSON.parse(JSON.stringify(value));
 const date = '2026-11-07';
 const manualChannel = 'Ручная корректировка';
@@ -75,7 +76,7 @@ function frontend() {
   runInNewContext(ts.transpileModule(`${code}\nObject.assign(exports, {${names.join(',')}});`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText, {
-    exports, ...metrics, ...ps,
+    exports, ...metrics, ...ps, ...basis,
     sourceRecordCity: 'источники', sourceMetaChannelPrefix: '__source_meta__:',
     sourceCityCommentPattern: /\[SOURCE_CITY=(МСК|СПБ|Все)\]/i,
     isSuppressedLeadSource: () => false, hasRoistatSourceAttribution: () => false,
@@ -152,6 +153,75 @@ test('ordinary frontend editing preserves both manual cities and independently s
   const repeated = plain(f.applyDailyValuesToRecords(edited, [{ date, city: 'МСК', metric: 'Квалы', channel: manualChannel, fact: 2 }]));
   assert.equal(repeated.length, existing.length);
   assert.equal(repeated.find(item => item.id === row('МСК').id).fact, 11);
+});
+
+test('ordinary edits retain UTF aggregates by stable ID alongside amoCRM and manual facts', () => {
+  const f = frontend();
+  const extra = ['МСК', 'СПБ'].flatMap(city => metricNames.map(metric => row(city, metric, {
+    id:`utf-${date}-${city}-${metric}`, channel:'Новая CRM', fact:metric === 'Продажи' ? 0 : 3,
+    trafficSales:metric === 'Продажи' ? 2 : undefined, paidSales:undefined,
+    plan:0, forecast:0, comment:'[CRM_SOURCE=UTF]',
+  })));
+  const canonical = ['МСК', 'СПБ'].flatMap(city => metricNames.map(metric => row(city, metric)));
+  const existing = [...extra, ...canonical, manual('МСК'), manual('СПБ')];
+  assert.equal(f.findDailyRecord(existing, date, 'МСК', 'Квалы').id, row('МСК').id);
+  const unrelated = plain(f.applyDailyValuesToRecords(existing, [{date:'2026-11-08', city:'МСК', metric:'Квалы', fact:1}]));
+  assert.equal(unrelated.length, existing.length + 1);
+  for (const original of existing) assert.deepEqual(unrelated.find(item=>item.id===original.id), plain(original));
+  const edited = plain(f.applyDailyValuesToRecords(existing, [{date,city:'МСК',metric:'Квалы',fact:11}]));
+  assert.equal(edited.length, existing.length);
+  assert.equal(edited.find(item=>item.id===row('МСК').id).fact, 11);
+  for (const original of extra) assert.deepEqual(edited.find(item=>item.id===original.id), plain(original));
+  const updatedUtf = {...extra.find(item=>item.city==='МСК' && item.metric==='Квалы'),fact:4};
+  const repeated = plain(f.applyDailyValuesToRecords(edited, [updatedUtf,updatedUtf]));
+  assert.equal(repeated.length, existing.length);
+  assert.equal(repeated.find(item=>item.id===updatedUtf.id).fact, 4);
+  assert.equal(repeated.find(item=>item.id===row('МСК').id).fact, 11);
+});
+
+test('UTF aggregates never become the default editable city fact when canonical rows are absent', () => {
+  const utf = row('МСК','Квалы',{id:`utf-${date}-МСК-Квалы`,channel:'Новая CRM',fact:3,omQualified:2,comment:'[CRM_SOURCE=UTF]'});
+  const f = frontend();
+  const b = backend([utf]);
+  assert.equal(f.findDailyRecord([utf],date,'МСК','Квалы'),undefined);
+  assert.equal(b.api.find(date,'МСК','Квалы'),undefined);
+  assert.equal(b.api.find(date,'МСК','Квалы','Город'),undefined);
+  const normalized = b.api.normalize({date,city:'МСК',metric:'Квалы',fact:1});
+  assert.equal(normalized.id, row('МСК').id);
+  assert.equal(normalized.comment,'');
+  assert.equal(normalized.omQualified,0);
+});
+
+test('explicit UTF lookup never resolves canonical metadata regardless of row ordering', () => {
+  const canonical = row('МСК','Продажи',{paidSales:8,comment:'[SALES_SOURCE=PS]'});
+  const utf = row('МСК','Продажи',{id:`utf-${date}-МСК-Продажи`,channel:'Новая CRM',fact:0,trafficSales:3,paidSales:undefined,comment:'[CRM_SOURCE=UTF]'});
+  const f = frontend();
+  for (const existing of [[canonical,utf],[utf,canonical]]) {
+    const b = backend(existing);
+    assert.equal(f.findDailyRecord(existing,date,'МСК','Продажи','Новая CRM').id,utf.id);
+    assert.equal(b.api.find(date,'МСК','Продажи','Новая CRM').id,utf.id);
+    assert.equal(f.findDailyRecord(existing,date,'МСК','Продажи').id,canonical.id);
+    assert.equal(b.api.find(date,'МСК','Продажи').id,canonical.id);
+  }
+  const unrelated = {...utf,comment:'[CRM_SOURCE=OTHER]'};
+  assert.equal(f.findDailyRecord([canonical,unrelated],date,'МСК','Продажи','Новая CRM'),undefined);
+  assert.equal(backend([canonical,unrelated]).api.find(date,'МСК','Продажи','Новая CRM'),undefined);
+});
+
+test('generic daily writes reject the reserved import channel and existing UTF IDs before any batch write', () => {
+  const canonical = row('МСК');
+  const utf = row('МСК','Квалы',{id:`utf-${date}-МСК-Квалы`,channel:'Новая CRM',comment:'[CRM_SOURCE=UTF]'});
+  for (const value of [
+    {date,city:'МСК',metric:'Квалы',channel:'Новая CRM',fact:3},
+    {...utf,fact:4},
+    {id:utf.id,date,city:'МСК',metric:'Квалы',channel:'Город',fact:4},
+    {id:utf.id,date,city:'МСК',metric:'Квалы',fact:4},
+  ]) {
+    const b = backend([canonical,utf]);
+    assert.throws(()=>b.api.upsert({records:[{date,city:'МСК',metric:'Квалы',fact:999},value]}),/импорт/i);
+    assert.deepEqual(b.saved(),plain([canonical,utf]));
+  }
+  assert.throws(()=>backend([canonical,utf]).api.normalize({date,city:'МСК',metric:'Квалы',channel:'Новая CRM',fact:1}),/импорт/i);
 });
 
 test('frontend remote payload for a new manual row does not copy the canonical row or its OM count', () => {

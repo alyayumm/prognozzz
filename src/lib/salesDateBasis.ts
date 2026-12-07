@@ -1,7 +1,17 @@
-import type { DailyRecord, SalesDateBasis } from "../types";
+import type { DailyRecord, DailyValueUpdate, SalesDateBasis } from "../types";
 
 export function isCitySale(record: DailyRecord): boolean {
-  return record.metric === "Продажи" && record.channel === "Город" && (record.city === "МСК" || record.city === "СПБ");
+  return record.metric === "Продажи" && (record.city === "МСК" || record.city === "СПБ")
+    && (record.channel === "Город" || isNewCrmSale(record));
+}
+
+export function isNewCrmSale(record: DailyRecord): boolean {
+  return record.metric === "Продажи" && isNewCrmRecord(record);
+}
+
+export function isNewCrmRecord(record: Pick<DailyValueUpdate, "city" | "channel" | "comment">): boolean {
+  return (record.city === "МСК" || record.city === "СПБ") && record.channel === "Новая CRM"
+    && (record.comment ?? "").includes("[CRM_SOURCE=UTF]");
 }
 
 export function optionalSalesCount(value: unknown): number | undefined {
@@ -16,15 +26,16 @@ export function selectedSalesCount(record: DailyRecord): number | undefined {
 }
 
 export function selectSalesDateBasis(records: DailyRecord[], basis: SalesDateBasis): DailyRecord[] {
-  return records.map((record) => !isCitySale(record) ? record : {
+  // PS already contains these payments; the new CRM adds arrival-cohort sales only.
+  return records.filter((record) => basis !== "payment" || !isNewCrmSale(record)).map((record) => !isCitySale(record) ? record : {
     ...record,
     salesDateBasis: basis,
     fact: optionalSalesCount(basis === "traffic" ? record.trafficSales : record.paidSales) ?? 0,
   });
 }
 
-export function salesDateBasisLabel(basis: SalesDateBasis): string {
-  return basis === "traffic" ? "Продажи от трафика · amoCRM" : "Продажи по оплате · ПС";
+export function salesDateBasisLabel(basis: SalesDateBasis, includesNewCrm = false): string {
+  return basis === "traffic" ? `Продажи от трафика · ${includesNewCrm ? "CRM" : "amoCRM"}` : "Продажи по оплате · ПС";
 }
 
 /** Unknown future dates do not invalidate MTD; an observed date needs every selected city. */
@@ -56,5 +67,5 @@ export function salesSourceLabel(records: DailyRecord[], showRange = false): str
   if (!basis) return null;
   const coverage = getSelectedSalesCoverage(records);
   const range = coverage ? showRange ? `${coverage.fromDate}–${coverage.toDate}` : `по ${coverage.toDate}` : "нет загруженных данных";
-  return `${salesDateBasisLabel(basis)} · ${range}`;
+  return `${salesDateBasisLabel(basis, records.some(isNewCrmSale))} · ${range}`;
 }

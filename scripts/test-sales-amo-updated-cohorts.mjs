@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 
-const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }';
 const traffic = readFileSync(new URL('../apps-script/AmoTrafficSales.gs', import.meta.url), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
 const unix = value => Date.parse(value) / 1000;

@@ -1,9 +1,11 @@
 /** Two independent clocks: amoCRM successes belong to the lead's arrival cohort. */
 function readMainAmoTrafficSalesSnapshot_(fromDate, toDate) {
   const dates = eachDateInRange_(fromDate, toDate);
+  const replacedAmoIds = readNewCrmReplacedAmoIds_();
   const currentById = {};
   const targets = {};
   readObjects_(CONFIG.sheets.daily).forEach((row) => {
+    if (row.channel === 'Новая CRM' && String(row.comment || '').indexOf('[CRM_SOURCE=UTF]') >= 0) return;
     currentById[String(row.id || '')] = row;
     if (row.metric === 'Продажи' && (row.city === 'МСК' || row.city === 'СПБ')
       && optionalSalesCount_(row.trafficSales) !== '') {
@@ -29,7 +31,7 @@ function readMainAmoTrafficSalesSnapshot_(fromDate, toDate) {
   });
   cachedRecords.forEach((record) => {
     const id = String(record.leadId || '').trim();
-    if (id) byLead[id] = record;
+    if (id && !replacedAmoIds.has(id)) byLead[id] = record;
   });
   const hasHistoricalFacts = Object.keys(historicalFacts).length > 0;
   const cohortRecords = [];
@@ -108,7 +110,7 @@ function readMainAmoTrafficSalesSnapshot_(fromDate, toDate) {
       historicalMonths[target.date.slice(0, 7)] = true;
     });
   });
-  return { rows: rows, fromDate: fromDate, toDate: toDate, byCity: byCity, count: byCity['МСК'] + byCity['СПБ'], historicalMonths: Object.keys(historicalMonths).sort(), cohortRecords: cohortRecords };
+  return { rows: rows, fromDate: fromDate, toDate: toDate, byCity: byCity, count: byCity['МСК'] + byCity['СПБ'], historicalMonths: Object.keys(historicalMonths).sort(), cohortRecords: cohortRecords, replacedAmoIds: replacedAmoIds };
 }
 
 function syncMainAmoTrafficSales_(snapshot) {

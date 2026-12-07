@@ -67,6 +67,50 @@ test('selected coverage comes from the matching new fields and ignores old PS-cr
   assert.match(basis.salesSourceLabel(basis.selectSalesDateBasis([sale('2026-11-01', {comment:'[SALES_SOURCE=PS] [PS_COVERED_TO=2026-11-30]'})], 'payment')), /нет загруженных данных/);
 });
 
+const newCrmSale = (date, extra = {}) => sale(date, {
+  id: `utf-${date}`, channel: 'Новая CRM', comment: '[CRM_SOURCE=UTF]',
+  fact: 0, plan: 0, forecast: 0, recommendations: 0, trafficSales: 4, ...extra,
+});
+
+test('new CRM traffic supplements amoCRM while payment retains only PS and legacy manual rows', () => {
+  const manual = sale('2026-12-01', {id:'manual', channel:'Ручная корректировка', fact:2, recommendations:0});
+  const raw = [sale('2026-12-01', {trafficSales:3, paidSales:5}), newCrmSale('2026-12-01'), manual];
+  const traffic = basis.selectSalesDateBasis(raw, 'traffic');
+  const payment = basis.selectSalesDateBasis(raw, 'payment');
+  assert.equal(traffic.length, 3);
+  assert.equal(traffic[1].fact, 4);
+  assert.equal(metrics.buildMetricTotals(traffic, ['Продажи'])['Продажи'].fact, 9);
+  assert.equal(payment.length, 2);
+  assert.equal(payment.includes(raw[1]), false);
+  assert.equal(metrics.buildMetricTotals(payment, ['Продажи'])['Продажи'].fact, 7);
+  assert.equal(payment[1], manual);
+  assert.equal(raw[1].paidSales, undefined);
+  assert.equal(raw[1].salesDateBasis, undefined);
+  assert.match(basis.salesSourceLabel(traffic), /Продажи от трафика · CRM/);
+  assert.doesNotMatch(basis.salesSourceLabel(traffic), /amoCRM/);
+  assert.match(basis.salesSourceLabel(payment), /Продажи по оплате · ПС/);
+});
+
+test('new CRM cannot turn missing PS payments into confirmed zeros or fill another city payment coverage', () => {
+  const raw = [sale('2026-12-01', {paidSales:2}), sale('2026-12-01', {city:'СПБ'}), newCrmSale('2026-12-01', {city:'СПБ'})];
+  const payment = basis.selectSalesDateBasis(raw, 'payment');
+  assert.equal(payment.length, 2);
+  assert.equal(basis.getSelectedSalesCoverage(payment), null);
+  assert.equal(metrics.buildMetricTotals(payment, ['Продажи'])['Продажи'].factAvailable, false);
+  assert.equal(ps.hasActualRecord(payment[1]), false);
+  // Even an accidentally populated new CRM payment is never added to PS.
+  assert.equal(basis.selectSalesDateBasis([newCrmSale('2026-12-01', {paidSales:10})], 'payment').length, 0);
+});
+
+test('only the exact new CRM channel and source marker participate in the new traffic contract', () => {
+  const unrelated = [newCrmSale('2026-12-01', {comment:'[CRM_SOURCE=OTHER]'}), newCrmSale('2026-12-01', {channel:'Другая CRM'}), newCrmSale('2026-12-01', {city:'источники'}), newCrmSale('2026-12-01', {metric:'Квалы'})];
+  assert.equal(basis.isCitySale(newCrmSale('2026-12-01')), true);
+  for (const row of unrelated) {
+    assert.equal(basis.isCitySale(row), false);
+    assert.equal(basis.selectSalesDateBasis([row], 'payment')[0], row);
+  }
+});
+
 const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
 const tree = ts.createSourceFile('App.tsx', appSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const names = ['prepareDailyValuesForRemote', 'mergeDailyRecord', 'normalizeDailyRecord', 'dailyRecordKey', 'mergeTotals', 'FunnelOverview'];
@@ -127,6 +171,20 @@ test('headline figures never present one city as a complete combined result', ()
   const markup = renderToStaticMarkup(React.createElement(exports.default, {records:[sale('2026-11-01',{paidSales:5}),sale('2026-11-01',{city:'СПБ'})], basis:'payment',onChange:()=>{},monthLabel:'Ноябрь'}));
   assert.equal((markup.match(/<strong>—<\/strong>/g) ?? []).length, 2);
   assert.doesNotMatch(markup, /<strong>5<\/strong>/);
+});
+
+test('headline figures include new CRM traffic once, keep PS independent and show the export period', () => {
+  const source = readFileSync(new URL('../src/components/SalesDateBasisPanel.tsx', import.meta.url), 'utf8');
+  const exports = {};
+  runInNewContext(ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React}}).outputText, {exports, React, require:()=>basis});
+  const records = [sale('2026-12-01',{trafficSales:3,paidSales:2}), newCrmSale('2026-12-01'), newCrmSale('2026-12-06',{trafficSales:1,paidSales:99}), sale('2026-12-06',{trafficSales:0,paidSales:1})];
+  const markup = renderToStaticMarkup(React.createElement(exports.default, {records,basis:'traffic',onChange:()=>{},monthLabel:'Декабрь'}));
+  assert.match(markup, /Продажи от трафика · CRM/);
+  assert.doesNotMatch(markup, /amoCRM/);
+  assert.match(markup, /<strong>8<\/strong>/);
+  assert.match(markup, /<strong>3<\/strong>/);
+  assert.match(markup, /Новая CRM: выгрузка 01\.12–06\.12/);
+  assert.match(markup, /подтверждённые переносы учтены однократно/);
 });
 
 test('payment figures do not appear as a cohort arrow in the funnel', () => {

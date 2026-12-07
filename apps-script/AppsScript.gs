@@ -4245,7 +4245,13 @@ function syncAmoCrmLeads_(payload) {
   const fromDate = normalizeAmoCrmDate_(payload && payload.fromDate, today);
   const toDate = normalizeAmoCrmDate_(payload && payload.toDate, fromDate);
   const warnings = [];
-  const psSnapshot = readMainPsSalesSnapshot_(fromDate, toDate);
+  let psSnapshot;
+  let psReadWarning = '';
+  try {
+    psSnapshot = readMainPsSalesSnapshot_(fromDate, toDate);
+  } catch (error) {
+    psReadWarning = 'ПС: ошибка чтения выгрузки; сохранённые оплаты не изменены. ' + String(error && error.message || error);
+  }
   ensureAmoCrmRawLeadSheet_();
   const dictionaries = salesFetchAmoDictionaries_();
   const leads = salesFetchAmoLeadsForDateRange_(fromDate, toDate, warnings, dictionaries);
@@ -4258,9 +4264,12 @@ function syncAmoCrmLeads_(payload) {
   (trafficSnapshot.cohortRecords || []).concat(records).forEach((record) => {
     factRecords.set(String(record.leadId || record.id || '').trim(), record);
   });
-  const mainReportResult = syncAmoCrmMainReportFacts_(Array.from(factRecords.values()), fromDate, toDate, warnings);
+  const mainReportResult = syncAmoCrmMainReportFacts_(Array.from(factRecords.values()), fromDate, toDate, warnings, { replacedAmoIds: trafficSnapshot.replacedAmoIds });
   const trafficResult = syncMainAmoTrafficSales_(trafficSnapshot);
-  const psResult = syncMainPsSales_({ fromDate: fromDate, toDate: toDate }, psSnapshot);
+  const psResult = psReadWarning ? {
+    updated: 0, months: [], sales: null, coverageByMonth: {},
+    warnings: [psReadWarning], status: 'warning', message: psReadWarning,
+  } : syncMainPsSales_({ fromDate: fromDate, toDate: toDate }, psSnapshot);
   warnings.push.apply(warnings, psResult.warnings || []);
   const result = {
     kind: 'leads',
@@ -4284,6 +4293,7 @@ function syncAmoCrmLeads_(payload) {
 }
 
 function syncAmoCrmMainReportFacts_(records, fromDate, toDate, warnings, options) {
+  const replacedAmoIds = options && options.replacedAmoIds || readNewCrmReplacedAmoIds_();
   const dates = eachDateInRange_(fromDate, toDate);
   const cities = ['МСК', 'СПБ'];
   const metrics = ['Лиды', 'Квалы'];
@@ -4326,6 +4336,7 @@ function syncAmoCrmMainReportFacts_(records, fromDate, toDate, warnings, options
       day.count += count;
       sales.byDay[sale.closedDate] = day;
     }
+    if (replacedAmoIds.has(String(record.leadId || record.id || '').trim())) return;
     const normalized = salesNormalizeAmoLead_(lead, { users: {}, pipelines: {}, statuses: {} }, reportConfig);
     const counts = salesAmoTrafficCounts_(normalized, leadFacts);
     if (leadFacts && leadFacts.createdInMonth) {
@@ -5095,6 +5106,11 @@ function upsertDailyValues_(payload) {
   const rows = Array.isArray(payload.records) ? payload.records : [];
   const sheet = getWeeklyReportSpreadsheet_().getSheetByName(CONFIG.sheets.daily);
   const existing = readObjects_(CONFIG.sheets.daily);
+  const importedUtfIds = new Set(existing.filter((row) => row.channel === 'Новая CRM'
+    && String(row.comment || '').indexOf('[CRM_SOURCE=UTF]') >= 0).map((row) => String(row.id)));
+  if (rows.some((record) => record.channel === 'Новая CRM' || importedUtfIds.has(String(record.id || '')))) {
+    throw new Error('Данные новой CRM можно изменять только проверенным импортом.');
+  }
   const rowById = {};
   existing.forEach((row, index) => {
     rowById[row.id] = index + 2;
@@ -5521,6 +5537,7 @@ function normalizeDailyUpdate_(record) {
   const city = record.city;
   const metric = record.metric;
   const channel = record.channel || defaultDailyChannel_(city);
+  if (channel === 'Новая CRM') throw new Error('Данные новой CRM можно изменять только проверенным импортом.');
   const separateManual = (city === 'МСК' || city === 'СПБ') && channel === 'Ручная корректировка';
   const manualId = separateManual ? dailyRecordId_(date, city, metric, channel) : '';
   if (separateManual && record.id && record.id !== manualId) throw new Error('Ручная корректировка должна иметь отдельный идентификатор даты, города и метрики.');
@@ -5549,6 +5566,9 @@ function findDailyRecord_(date, city, metric, channel) {
   return readObjects_(CONFIG.sheets.daily).find((row) => {
     if (row.date !== date || row.city !== city || row.metric !== metric) return false;
     if (city === 'источники') return String(row.channel || '') === String(channel || '');
+    const importedUtf = (city === 'МСК' || city === 'СПБ') && row.channel === 'Новая CRM'
+      && String(row.comment || '').indexOf('[CRM_SOURCE=UTF]') >= 0;
+    if (channel === 'Новая CRM' || importedUtf) return channel === 'Новая CRM' && importedUtf;
     if (city === 'МСК' || city === 'СПБ') return (row.channel === 'Ручная корректировка') === (channel === 'Ручная корректировка');
     return true;
   });

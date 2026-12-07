@@ -36,7 +36,7 @@ import LeadConversionView from "./features/lead-conversion/LeadConversionView";
 import SalesDateBasisPanel from "./components/SalesDateBasisPanel";
 import MonthlyQualificationNotice from "./components/MonthlyQualificationNotice";
 import { applyMonthlyQualificationAdjustment, monthlyQualificationDeduction } from "./lib/monthlyQualificationAdjustment";
-import { optionalSalesCount, selectSalesDateBasis, salesSourceLabel } from "./lib/salesDateBasis";
+import { isNewCrmRecord, optionalSalesCount, selectSalesDateBasis, salesSourceLabel } from "./lib/salesDateBasis";
 import {
   legacyBrandRecordsToPerformance,
   loadBrandAnalyticsSnapshot,
@@ -9610,6 +9610,8 @@ function findDailyRecord(records: DailyRecord[], date: string, city: DailyRecord
   return records.find((record) => {
     if (record.date !== date || record.city !== city || record.metric !== metric) return false;
     if (city === sourceRecordCity && channel) return sourceNameEquals(record.channel, channel);
+    const importedUtf = isNewCrmRecord(record);
+    if (channel === "Новая CRM" || importedUtf) return channel === "Новая CRM" && importedUtf;
     if (city === "МСК" || city === "СПБ") return (record.channel === "Ручная корректировка") === (channel === "Ручная корректировка");
     return true;
   });
@@ -9741,6 +9743,7 @@ function dailyRecordKey(date: string, city: DailyRecordCity, metric: Metric, cha
 }
 
 function dailyRecordLookupKey(record: DailyRecord): string {
+  if (isNewCrmRecord(record)) return record.id;
   const baseKey = dailyRecordKey(record.date, record.city, record.metric, record.channel);
   if (record.city === sourceRecordCity && isSourceValueRecord(record)) {
     return `${baseKey}-${getSourceRecordCityScope(record) ?? "all"}`;
@@ -9749,6 +9752,7 @@ function dailyRecordLookupKey(record: DailyRecord): string {
 }
 
 function dailyValueLookupKey(value: DailyValueUpdate): string {
+  if (isNewCrmRecord(value)) return value.id ?? `${value.date}-${value.city}-Новая CRM-${value.metric}`;
   const baseKey = dailyRecordKey(value.date, value.city, value.metric, value.channel);
   if (value.city === sourceRecordCity && value.channel && !value.channel.startsWith(sourceMetaChannelPrefix)) {
     return `${baseKey}-${getSourceRecordCityScope(value) ?? "all"}`;

@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 
-const main = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8');
+const main = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }';
 const month = readFileSync(new URL('../apps-script/AmoMonthRefresh.gs', import.meta.url), 'utf8');
 const copy = value => JSON.parse(JSON.stringify(value));
 const now = '2026-11-11T09:00:00.000Z';

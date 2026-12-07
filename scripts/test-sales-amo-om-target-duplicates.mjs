@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }';
 const globals = {
   Utilities: { formatDate: date => date.toISOString().slice(0, 10) },
   Session: { getScriptTimeZone: () => 'Europe/Moscow' },

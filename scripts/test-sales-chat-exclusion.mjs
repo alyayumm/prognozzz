@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 
-const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }';
 const config = { monthKey: '2026-11', monthYear: 2026, monthIndex: 10, managers: [], restrictManagers: false };
 const dictionaries = { users: {}, pipelines: {}, statuses: {} };
 const globals = {

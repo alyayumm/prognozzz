@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import { createReportModelLoader } from './helpers/report-model.mjs';
 
-const main = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8');
+const main = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }';
 const traffic = readFileSync(new URL('../apps-script/AmoTrafficSales.gs', import.meta.url), 'utf8');
 const globals = { Session: { getScriptTimeZone: () => 'Europe/Moscow' }, Utilities: { formatDate: date => date.toISOString().slice(0, 10) } };
 const dictionaries = { users: {}, pipelines: { 1: 'МСК АШ' }, statuses: { '1:142': 'Успешно реализовано', '1:41892613': 'Брифинг' } };
