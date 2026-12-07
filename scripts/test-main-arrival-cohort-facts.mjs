@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 
-const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }';
+const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }' + '\n' + readFileSync(new URL('../apps-script/AmoDailyRawDiff.gs', import.meta.url), 'utf8');
 const traffic = readFileSync(new URL('../apps-script/AmoTrafficSales.gs', import.meta.url), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
 const globals = {
@@ -96,6 +96,7 @@ test('fresh facts override duplicates while cached native cohorts and fresh clos
     amoCrmLeadRecord_ = row => row;
     upsertRowsById_ = (sheet, headers, rows) => { if (sheet === CONFIG.sheets.daily) save(rows); return {updated: rows.length}; };
     readMainAmoTrafficSalesSnapshot_ = () => ({cohortRecords: cached, rows: []});
+    readAmoCrmRawLeadObjectsFast_ = () => cached;
     const originalFacts = syncAmoCrmMainReportFacts_;
     syncAmoCrmMainReportFacts_ = (records, from, to, warnings) => { capture(records); return originalFacts(records, from, to, warnings); };
     syncMainAmoTrafficSales_ = () => ({updated: 0, months: []});

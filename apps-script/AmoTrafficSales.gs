@@ -1,5 +1,5 @@
 /** Two independent clocks: amoCRM successes belong to the lead's arrival cohort. */
-function readMainAmoTrafficSalesSnapshot_(fromDate, toDate) {
+function readMainAmoTrafficSalesSnapshot_(fromDate, toDate, cachedRecordsOverride) {
   const dates = eachDateInRange_(fromDate, toDate);
   const replacedAmoIds = readNewCrmReplacedAmoIds_();
   const currentById = {};
@@ -19,7 +19,7 @@ function readMainAmoTrafficSalesSnapshot_(fromDate, toDate) {
 
   // Previously confirmed cohorts must change when an older lead closes in a new month.
   // Reading the complete scalar cache avoids replacing a cohort with only this refresh's successes.
-  const cachedRecords = readAmoCrmRawLeadObjectsFast_();
+  const cachedRecords = cachedRecordsOverride === undefined ? readAmoCrmRawLeadObjectsFast_() : cachedRecordsOverride;
   if (previousTargets && !cachedRecords.length) {
     throw new Error('amoCRM: полный кэш пустой; сохранённые продажи от трафика не изменены.');
   }

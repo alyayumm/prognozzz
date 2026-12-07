@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 
-const main = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8');
+const main = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../apps-script/AmoDailyRawDiff.gs', import.meta.url), 'utf8');
 const traffic = readFileSync(new URL('../apps-script/AmoTrafficSales.gs', import.meta.url), 'utf8');
 const ledger = readFileSync(new URL('../apps-script/NewCrmImport.gs', import.meta.url), 'utf8');
 const ledgerHeaders = ['sourceStableId', 'sourceFileSha256', 'fromDate', 'toDate', 'canonicalDate', 'city', 'resolution', 'oldAmoId', 'leads', 'qualifiedOp', 'qualifiedOm', 'trafficSales', 'reconciliationStatus', 'sourceRowIndex'];

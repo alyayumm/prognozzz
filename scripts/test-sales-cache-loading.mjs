@@ -22,7 +22,7 @@ function cachedSheet(headers, values) {
   return { ...api, reads };
 }
 
-test('the CRM cache is read in two data blocks without JSON or contact payloads', () => {
+test('the CRM cache reads compact contact IDs in two scalar blocks while excluding large JSON payloads', () => {
   const headers = runInNewContext(`${source}\nHEADERS.AmoCRM_Raw_Leads;`);
   const values = headers.map(header => ({ id: 'row-1', leadId: '101', createdAt: '2026-09-01',
     isQualified: false, category: 'A+B', lossReasonName: 'дубль целевой',
@@ -34,11 +34,12 @@ test('the CRM cache is read in two data blocks without JSON or contact payloads'
   assert.equal(rows[0].isQualified, false);
   assert.equal(rows[0].category, 'A+B');
   assert.equal(rows[0].lossReasonName, 'дубль целевой');
+  assert.equal(rows[0].contactIds, 'private contacts');
   const dataReads = reads.filter(r => r.row > 1);
   assert.equal(dataReads.length, 2);
   for (const range of dataReads) {
     const selected = headers.slice(range.column - 1, range.column - 1 + range.width);
-    assert.ok(!selected.some(header => ['contactIds', 'customFieldsJson', 'rawJson'].includes(header)));
+    assert.ok(!selected.some(header => ['customFieldsJson', 'rawJson'].includes(header)));
   }
 });
 

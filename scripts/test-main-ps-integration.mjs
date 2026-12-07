@@ -4,13 +4,14 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import { createReportRefreshServices } from './helpers/report-refresh-services.mjs';
 
-const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }';
+const source = readFileSync(new URL('../apps-script/AppsScript.gs', import.meta.url), 'utf8') + '\nfunction readNewCrmReplacedAmoIds_() { return new Set(); }' + '\n' + readFileSync(new URL('../apps-script/AmoDailyRawDiff.gs', import.meta.url), 'utf8');
 function integration(failPs = false, failAmo = false) {
   const calls = [];
   const saved = { qualified: 81, trafficSales: 90, paidSales: 484 };
   const sync = runInNewContext(`${source}
     ensureAmoCrmRawLeadSheet_ = () => {};
     readMainPsSalesSnapshot_ = () => readPs();
+    readAmoCrmRawLeadObjectsFast_ = () => [];
     salesFetchAmoDictionaries_ = () => ({});
     salesFetchAmoLeadsForDateRange_ = () => { capture('amo-fetch'); if (amoError) throw new Error('AMO unavailable'); return [{ id: 1 }]; };
     amoCrmLeadRecord_ = lead => lead;

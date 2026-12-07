@@ -1447,6 +1447,7 @@ function readAmoCrmRawLeadObjectsFast_() {
     'budget',
     'excludeReason',
     'source',
+    'contactIds',
     'lossReasonId',
     'lossReasonName',
     'syncedAt',
@@ -1465,7 +1466,7 @@ function readAmoCrmRawLeadObjectsFast_() {
       }
     });
   const columns = {};
-  // Read adjacent scalar columns together, excluding large JSON and contact payloads.
+  // Read adjacent scalar columns and compact contact IDs together; large JSON stays excluded.
   ranges.forEach((range) => {
     const values = sheet.getRange(2, range.start + 1, rowCount, range.end - range.start + 1).getValues();
     range.columns.forEach((column) => {
@@ -4256,10 +4257,11 @@ function syncAmoCrmLeads_(payload) {
   const dictionaries = salesFetchAmoDictionaries_();
   const leads = salesFetchAmoLeadsForDateRange_(fromDate, toDate, warnings, dictionaries);
   const records = leads.map((lead) => amoCrmLeadRecord_(lead, dictionaries));
-  const upsertResult = records.length
-    ? upsertRowsById_(CONFIG.sheets.amoCrmRawLeads, HEADERS.AmoCRM_Raw_Leads, records, amoCrmLeadRow_)
+  const rawRefresh = prepareDailyAmoRawRefresh_(records, readAmoCrmRawLeadObjectsFast_());
+  const upsertResult = rawRefresh.recordsToWrite.length
+    ? upsertRowsById_(CONFIG.sheets.amoCrmRawLeads, HEADERS.AmoCRM_Raw_Leads, rawRefresh.recordsToWrite, amoCrmLeadRow_)
     : { updated: 0 };
-  const trafficSnapshot = readMainAmoTrafficSalesSnapshot_(fromDate, toDate);
+  const trafficSnapshot = readMainAmoTrafficSalesSnapshot_(fromDate, toDate, rawRefresh.cachedRecords);
   const factRecords = new Map();
   (trafficSnapshot.cohortRecords || []).concat(records).forEach((record) => {
     factRecords.set(String(record.leadId || record.id || '').trim(), record);

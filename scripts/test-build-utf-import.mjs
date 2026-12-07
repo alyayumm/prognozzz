@@ -49,8 +49,8 @@ test('builds a complete absolute six-day/two-city snapshot with stable isolated 
   assert.equal(result.ledger.sourceFileSha256, fileSha);
 });
 
-test('stores the full current replacement at the original old native date while auditing old counts separately', () => {
-  const input = source([entry('migrated', { createdMinute: '2026-12-01 13:00', trafficSales: 1 })]);
+test('stores the full current replacement at the earlier old native date while auditing old counts separately', () => {
+  const input = source([entry('migrated', { createdMinute: '2026-12-03 13:00', trafficSales: 1 })]);
   const result = buildUtfImport(input, reconciliation([proof('migrated', 'old-1')], [old('old-1')]));
   assert.equal(daily(result, '2026-12-01', 'МСК', 'Квалы').fact, 0);
   assert.equal(daily(result, '2026-12-02', 'МСК', 'Лиды').fact, 1);
@@ -61,6 +61,53 @@ test('stores the full current replacement at the original old native date while 
   assert.equal(result.ledger.records[0].oldAmoId, 'old-1');
   assert.equal(result.ledger.mergeAudit[0].oldMetrics.leads, 1);
   assert.deepEqual(Object.keys(result.ledger.records[0]), utfLedgerHeaders);
+});
+
+test('a later old-system copy never moves an earlier new-system arrival into the next day', () => {
+  const input = source([entry('earlier-new', { createdMinute: '2026-12-01 13:41' })]);
+  const result = buildUtfImport(input, reconciliation([proof('earlier-new', 'later-copy')], [
+    old('later-copy', { createdMinuteMsk: '2026-12-02 13:45' }),
+  ]));
+  assert.equal(daily(result, '2026-12-01', 'МСК', 'Квалы').fact, 1);
+  assert.equal(daily(result, '2026-12-02', 'МСК', 'Квалы').fact, 0);
+  assert.equal(result.ledger.mergeAudit[0].oldFactDate, '2026-12-02');
+  assert.equal(result.ledger.mergeAudit[0].oldCreatedMinuteMsk, '2026-12-02 13:45');
+  assert.equal(result.ledger.mergeAudit[0].canonicalCreatedMinuteMsk, '2026-12-01 13:41');
+});
+
+test('a later legacy copy outside the file period is audited for cleanup while the original new arrival stays inside it', () => {
+  const input = source([entry('arrived-on-sixth', { createdMinute: '2026-12-06 17:00' })]);
+  const result = buildUtfImport(input, reconciliation([proof('arrived-on-sixth', 'copy-on-seventh')], [
+    old('copy-on-seventh', { createdMinuteMsk: '2026-12-07 09:00' }),
+  ]));
+  assert.equal(result.records.length, 36);
+  assert.equal(result.ledger.records[0].canonicalDate, '2026-12-06');
+  assert.equal(result.ledger.mergeAudit[0].oldFactDate, '2026-12-07');
+});
+
+test('an exact city-pipeline proof keeps its earliest arrival even when the old contribution was zero', () => {
+  const input = source([entry('reactivated', { createdMinute: '2026-12-03 12:00' })]);
+  const result = buildUtfImport(input, reconciliation([proof('reactivated', 'old-chat')], [
+    old('old-chat', { pipeline: 'МСК АШ', leads: 0 }),
+  ]));
+  assert.equal(result.ledger.records[0].resolution, 'merged');
+  assert.equal(daily(result, '2026-12-02', 'МСК', 'Лиды').fact, 1);
+});
+
+test('explicit user confirmation accepts a proven same application but a probable or truthy flag is insufficient', () => {
+  const input = source([entry('confirmed-by-user')]);
+  const match = { newId: 'confirmed-by-user', oldAmoId: 'old-confirmed', confidence: 'high',
+    userConfirmed: true, evidence: ['user_confirmed_same_application'], confirmedDate: '2026-12-07' };
+  const confirmed = { ...reconciliation([], [old('old-confirmed')]), userConfirmedMatches: [match] };
+  const result = buildUtfImport(input, confirmed);
+  assert.equal(result.ledger.records[0].oldAmoId, 'old-confirmed');
+  assert.equal(result.ledger.records[0].resolution, 'merged');
+  assert.throws(() => buildUtfImport(input, { ...confirmed,
+    userConfirmedMatches: [{ ...match, confidence: 'probable' }],
+  }), /strict user confirmation/i);
+  assert.throws(() => buildUtfImport(input, { ...confirmed,
+    userConfirmedMatches: [{ ...match, userConfirmed: 'true' }],
+  }), /strict user confirmation/i);
 });
 
 test('keeps unresolved note references as separate extras without automatically subtracting them', () => {
@@ -101,7 +148,7 @@ test('rejects duplicate source identities and a legacy deal matched to two new i
 });
 
 test('replaces an old ROP OM qualification with a current OP without a negative supplemental OM count', () => {
-  const input = source([entry('now-op')]);
+  const input = source([entry('now-op', { createdMinute: '2026-12-03 10:00' })]);
   const result = buildUtfImport(input, reconciliation([proof('now-op', 'old-rop')], [
     old('old-rop', { qualifiedOp: 0, qualifiedOm: 1 }),
   ]));

@@ -29,6 +29,13 @@ function eachDate(from, to) {
   return result;
 }
 
+function nativeMinute(value) {
+  const minute = String(value || '').replace('T', ' ').slice(0, 16);
+  isoDate(minute.slice(0, 10));
+  if (!/^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d$/.test(minute)) throw new Error('Expected native creation minute in Moscow time');
+  return minute;
+}
+
 function readCounts(record, context) {
   const counts = {};
   for (const key of measures) {
@@ -78,7 +85,7 @@ export function buildUtfImport(normalized, reconciliation, options = {}) {
     if (!id || id.includes('[скрыто]')) throw new Error('Missing normalized sourceStableId');
     if (sourceById.has(id)) throw new Error('Duplicate sourceStableId');
     if (!cities.includes(record.city)) throw new Error('Unsupported source city');
-    isoDate(String(record.createdMinute || '').slice(0, 10));
+    nativeMinute(record.createdMinute);
     sourceById.set(id, record);
   }
 
@@ -89,9 +96,11 @@ export function buildUtfImport(normalized, reconciliation, options = {}) {
     legacyById.set(id, record);
   }
   const proofs = new Map(), matchedOld = new Set();
-  for (const match of reconciliation.exactUuidMatches || []) {
-    if (match.confidence !== 'high' || !match.evidence?.includes(proofEvidence)) {
-      throw new Error('A migration proof requires an exact reverse new-CRM UUID link');
+  for (const match of [...(reconciliation.exactUuidMatches || []), ...(reconciliation.userConfirmedMatches || [])]) {
+    const reverseLink = match.evidence?.includes(proofEvidence);
+    const userConfirmed = match.userConfirmed === true && match.evidence?.includes('user_confirmed_same_application');
+    if (match.confidence !== 'high' || (!reverseLink && !userConfirmed)) {
+      throw new Error('A migration proof requires an exact reverse UUID link or strict user confirmation');
     }
     const newId = String(match.newId || ''), oldId = String(match.oldAmoId || '');
     if (proofs.has(newId) || matchedOld.has(oldId)) throw new Error('Migration mappings must be one-to-one');
@@ -111,9 +120,13 @@ export function buildUtfImport(normalized, reconciliation, options = {}) {
     const legacy = oldAmoId ? legacyById.get(oldAmoId) : undefined;
     const oldCounts = legacy ? readCounts(legacy, 'Legacy deal') : emptyCounts();
     // A copy in ORK/quality-control outside counted city facts cannot erase a new city lead.
-    const merged = Boolean(legacy && measures.some(key => oldCounts[key] > 0));
+    const legacyCityPipeline = ['мск аш', 'спб аш'].includes(String(legacy?.pipeline || '').trim().toLowerCase());
+    const merged = Boolean(legacy && (legacyCityPipeline || measures.some(key => oldCounts[key] > 0)));
     if (merged && legacy.city !== record.city) throw new Error('Proven migration has conflicting cities');
-    const date = isoDate(String(merged ? legacy.createdMinuteMsk : record.createdMinute).slice(0, 10));
+    const newMinute = nativeMinute(record.createdMinute);
+    const oldMinute = merged ? nativeMinute(legacy.createdMinuteMsk) : '';
+    const canonicalMinute = merged && oldMinute < newMinute ? oldMinute : newMinute;
+    const date = canonicalMinute.slice(0, 10);
     if (!allowedDates.has(date)) throw new Error('Canonical creation date is outside import period');
     const unresolvedOldAmoIds = [...new Set([
       ...(record.oldAmoIds || []),
@@ -129,7 +142,10 @@ export function buildUtfImport(normalized, reconciliation, options = {}) {
       resolution: merged ? 'merged' : unresolvedOldAmoIds.length ? 'unresolved' : message ? 'excluded_message' : 'extra',
       oldAmoId: merged ? oldAmoId : '', ...currentCounts, reconciliationStatus, sourceRowIndex: record.rowIndex,
     });
-    if (merged) mergeAudit.push({ sourceStableId, oldAmoId, oldMetrics: oldCounts, newExportCreatedMinute: record.createdMinute });
+    if (merged) mergeAudit.push({
+      sourceStableId, oldAmoId, oldMetrics: oldCounts, oldCreatedMinuteMsk: oldMinute,
+      oldFactDate: oldMinute.slice(0, 10), newExportCreatedMinute: newMinute, canonicalCreatedMinuteMsk: canonicalMinute,
+    });
     if (unresolvedOldAmoIds.length) unresolvedReferences.push({ sourceStableId, oldAmoIds: unresolvedOldAmoIds });
   }
 
