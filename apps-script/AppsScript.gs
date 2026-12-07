@@ -4266,12 +4266,15 @@ function syncAmoCrmLeads_(payload) {
   (trafficSnapshot.cohortRecords || []).concat(records).forEach((record) => {
     factRecords.set(String(record.leadId || record.id || '').trim(), record);
   });
-  const mainReportResult = syncAmoCrmMainReportFacts_(Array.from(factRecords.values()), fromDate, toDate, warnings, { replacedAmoIds: trafficSnapshot.replacedAmoIds });
+  const mainReportResult = syncAmoCrmMainReportFacts_(Array.from(factRecords.values()), fromDate, toDate, warnings, { replacedAmoIds: trafficSnapshot.replacedAmoIds, deferSummary: true });
   const trafficResult = syncMainAmoTrafficSales_(trafficSnapshot);
   const psResult = psReadWarning ? {
     updated: 0, months: [], sales: null, coverageByMonth: {},
     warnings: [psReadWarning], status: 'warning', message: psReadWarning,
-  } : syncMainPsSales_({ fromDate: fromDate, toDate: toDate }, psSnapshot);
+  } : syncMainPsSales_({ fromDate: fromDate, toDate: toDate }, psSnapshot, { deferSummary: true });
+  const finalSummaryMonths = unique_((mainReportResult.months || []).concat(psResult.months || []));
+  finalSummaryMonths.forEach(rebuildWeeklySummary_);
+  const rebuiltMonths = unique_(finalSummaryMonths.concat(trafficResult.months || []));
   warnings.push.apply(warnings, psResult.warnings || []);
   const result = {
     kind: 'leads',
@@ -4286,7 +4289,7 @@ function syncAmoCrmLeads_(payload) {
     mainReportTrafficSales: trafficResult,
     mainReportAmoSalesAudit: mainReportResult.amoSalesAudit,
     salesCoverageByMonth: psResult.coverageByMonth,
-    monthsRebuilt: unique_((mainReportResult.months || []).concat(psResult.months || [], trafficResult.months || [])),
+    monthsRebuilt: rebuiltMonths,
     warnings: warnings,
     updatedAt: new Date(),
   };

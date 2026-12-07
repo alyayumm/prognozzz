@@ -24,6 +24,7 @@ function integration(failPs = false, failAmo = false) {
       return { updated: 52, sales: { deals: 461, doubleDeals: 23, count: 484 },
         coverageByMonth: { '2026-10': { fromDate: '2026-10-01', toDate: '2026-10-25' } }, warnings: [] }; };
     logAmoCrmSync_ = () => {};
+    rebuildWeeklySummary_ = () => {};
     syncAmoCrmLeads_;
   `, {
     Utilities: { formatDate: () => '2026-10-26' },

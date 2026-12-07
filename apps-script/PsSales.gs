@@ -78,7 +78,7 @@ function readMainPsSalesSnapshot_(fromDate, toDate) {
   return result;
 }
 
-function syncMainPsSales_(payload, snapshot) {
+function syncMainPsSales_(payload, snapshot, options) {
   const range = psSalesRange_(payload || {});
   const source = snapshot || readMainPsSalesSnapshot_(range.fromDate, range.toDate);
   if (!source || !source.byDay || !source.coverageByMonth) throw new Error('ПС: неполный результат чтения. Сохранённые продажи не изменены.');
@@ -138,7 +138,7 @@ function syncMainPsSales_(payload, snapshot) {
   if (pendingDays) warnings.push('ПС: за ' + pendingDays + ' дн. обновляемых месяцев выгрузка ещё не подтверждена; продажи ожидают данных ПС.');
   const updated = rows.length ? upsertRowsById_(CONFIG.sheets.daily, HEADERS.Data_Daily, rows, dailyRow_).updated : 0;
   const months = Object.keys(rebuilt).sort();
-  months.forEach(rebuildWeeklySummary_);
+  if (!options || !options.deferSummary) months.forEach(rebuildWeeklySummary_);
   return {
     source: 'PS', updated: updated, months: months,
     sales: { deals: source.deals, doubleDeals: source.doubleDeals, count: source.count, byDay: source.byDay },
