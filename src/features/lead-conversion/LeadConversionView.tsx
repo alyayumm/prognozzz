@@ -7,6 +7,7 @@ import {
 } from "../../api/leadConversionApi";
 import {
   buildLeadConversionReport,
+  buildLeadConversionAnnual,
   LEAD_CONVERSION_VISIBLE_SOURCES,
   leadConversionRefreshRange,
   sortLeadConversionRows,
@@ -17,6 +18,7 @@ import {
   type LeadConversionTotals,
 } from "../../lib/leadConversion";
 import "./lead-conversion.css";
+import { ConversionAnnualSummary, ConversionDiagnostics } from "./ConversionInsights";
 
 type ContainerProps = {
   selectedMonthKey: string;
@@ -33,6 +35,7 @@ type ViewProps = {
   selectedScope: LeadConversionScope;
   canRefresh: boolean;
   futureMonth: boolean;
+  todayIso: string;
   onRefresh: () => void;
   onRetry: () => void;
 };
@@ -85,7 +88,8 @@ export default function LeadConversionView({ selectedMonthKey, selectedScope, ca
     setRefreshing(true);
     setError("");
     try {
-      const next = await refreshLeadConversion(refreshRange.fromDate, refreshRange.toDate);
+      await refreshLeadConversion(refreshRange.fromDate, refreshRange.toDate);
+      const next = await loadLeadConversion(selectedMonthKey);
       if (requestId.current === id) setSnapshot(next);
     } catch (cause) {
       if (requestId.current === id) setError(errorText(cause));
@@ -103,15 +107,22 @@ export default function LeadConversionView({ selectedMonthKey, selectedScope, ca
     selectedScope={selectedScope}
     canRefresh={canRefresh && Boolean(refreshRange) && snapshot?.configured !== false}
     futureMonth={selectedMonthKey > todayIso.slice(0, 7)}
+    todayIso={todayIso}
     onRefresh={() => void refresh()}
     onRetry={() => void load()}
   />;
 }
 
-export function LeadConversionDashboard({ snapshot, loading, refreshing, error, selectedMonthKey, selectedScope, canRefresh, futureMonth, onRefresh, onRetry }: ViewProps) {
+export function LeadConversionDashboard({ snapshot, loading, refreshing, error, selectedMonthKey, selectedScope, canRefresh, futureMonth, todayIso, onRefresh, onRetry }: ViewProps) {
   const [brand, setBrand] = useState("all");
   const [source, setSource] = useState("all");
   const report = useMemo(() => buildLeadConversionReport(snapshot?.records ?? [], { monthKey: selectedMonthKey, scope: selectedScope, brand, source, visibleSources: LEAD_CONVERSION_VISIBLE_SOURCES }), [snapshot, selectedMonthKey, selectedScope, brand, source]);
+  const filters = useMemo(() => ({ monthKey: selectedMonthKey, scope: selectedScope, brand, source, visibleSources: LEAD_CONVERSION_VISIBLE_SOURCES }), [selectedMonthKey, selectedScope, brand, source]);
+  const annual = useMemo(() => snapshot?.history ? buildLeadConversionAnnual(snapshot.history.records, snapshot.history.months, filters, todayIso) : null, [snapshot, filters, todayIso]);
+  const options = useMemo(() => ({
+    brands: [...new Map([...(annual?.options.brands ?? []), ...report.options.brands].map((option) => [option.value, option])).values()].sort((a, b) => a.label.localeCompare(b.label, "ru")),
+    sources: [...new Map([...(annual?.options.sources ?? []), ...report.options.sources].map((option) => [option.value, option])).values()].sort((a, b) => a.label.localeCompare(b.label, "ru")),
+  }), [annual, report.options]);
   const updatedAt = formatUpdatedAt(snapshot?.updatedAt ?? "");
   const warnings = [...(snapshot?.warnings ?? []), ...(report.invalidRows ? [`Не включено строк с некорректными датами или значениями: ${report.invalidRows}.`] : [])];
   const coverage = snapshot?.coverage;
@@ -119,9 +130,9 @@ export function LeadConversionDashboard({ snapshot, loading, refreshing, error, 
   const unknown = report.unknownCity;
 
   useEffect(() => {
-    if (brand !== "all" && !report.options.brands.some((option) => option.value === brand)) setBrand("all");
-    if (source !== "all" && !report.options.sources.some((option) => option.value === source)) setSource("all");
-  }, [brand, source, report.options]);
+    if (brand !== "all" && !options.brands.some((option) => option.value === brand)) setBrand("all");
+    if (source !== "all" && !options.sources.some((option) => option.value === source)) setSource("all");
+  }, [brand, source, options]);
 
   return (
     <div className="page-stack lead-conversion-view">
@@ -151,16 +162,21 @@ export function LeadConversionDashboard({ snapshot, loading, refreshing, error, 
       {loading && !snapshot ? <ConversionSkeleton /> : <>
         <section className="analytics-panel lead-conversion-filters" aria-label="Фильтры конверсии">
           <label><span>Бренд</span><select value={brand} onChange={(event) => setBrand(event.target.value)}>
-            <option value="all">Все бренды</option>{report.options.brands.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            <option value="all">Все бренды</option>{options.brands.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select></label>
           <label><span>Источник</span><select value={source} onChange={(event) => setSource(event.target.value)}>
-            <option value="all">Все пять источников</option>{report.options.sources.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            <option value="all">Все пять источников</option>{options.sources.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select></label>
           {(brand !== "all" || source !== "all") && <button type="button" className="ghost-button" onClick={() => { setBrand("all"); setSource("all"); }}>Сбросить фильтры</button>}
           <span className="lead-conversion-filter-note">Месяц и город — вверху страницы</span>
         </section>
 
         {warnings.length > 0 && <details className="lead-conversion-warnings"><summary><Info size={16} />Особенности выгрузки: {warnings.length}<ChevronDown size={15} /></summary><ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul></details>}
+
+        {snapshot?.history && annual ? <>
+          <ConversionAnnualSummary summary={annual} todayIso={todayIso} />
+          <ConversionDiagnostics history={snapshot.history} filters={filters} todayIso={todayIso} onSelect={(nextBrand, nextSource) => { setBrand(nextBrand); setSource(nextSource); }} />
+        </> : <section className="analytics-panel lead-conversion-history-unavailable"><h2>История пока недоступна</h2><p>Не удалось получить годовой свод и сравнения. Помесячная выгрузка сохранена.</p><button className="select-button" type="button" onClick={onRetry} disabled={loading || refreshing}>Повторить чтение истории</button></section>}
 
         {unknown.totals.recordCount > 0 && <details className="analytics-panel lead-conversion-unknown">
           <summary>
