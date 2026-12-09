@@ -19,6 +19,7 @@ import {
 } from "../../lib/leadConversion";
 import "./lead-conversion.css";
 import { ConversionAnnualSummary, ConversionDiagnostics } from "./ConversionInsights";
+import { ConversionMonthlyTrends } from "./ConversionMonthlyTrends";
 
 type ContainerProps = {
   selectedMonthKey: string;
@@ -174,7 +175,8 @@ export function LeadConversionDashboard({ snapshot, loading, refreshing, error, 
         {warnings.length > 0 && <details className="lead-conversion-warnings"><summary><Info size={16} />Особенности выгрузки: {warnings.length}<ChevronDown size={15} /></summary><ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul></details>}
 
         {snapshot?.history && annual ? <>
-          <ConversionAnnualSummary summary={annual} todayIso={todayIso} />
+          <ConversionMonthlyTrends history={snapshot.history} filters={filters} todayIso={todayIso} years={annual.years} />
+          <ConversionAnnualSummary summary={annual} />
           <ConversionDiagnostics history={snapshot.history} filters={filters} todayIso={todayIso} onSelect={(nextBrand, nextSource) => { setBrand(nextBrand); setSource(nextSource); }} />
         </> : <section className="analytics-panel lead-conversion-history-unavailable"><h2>История пока недоступна</h2><p>Не удалось получить годовой свод и сравнения. Помесячная выгрузка сохранена.</p><button className="select-button" type="button" onClick={onRetry} disabled={loading || refreshing}>Повторить чтение истории</button></section>}
 

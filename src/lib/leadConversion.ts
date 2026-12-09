@@ -56,6 +56,32 @@ export type LeadConversionDiagnosticRow = {
   hypotheticalLeadGap: number | null;
   status: LeadConversionDiagnosticStatus;
 };
+export type LeadConversionMonthlyDimension = "source" | "brand";
+export type LeadConversionMonthlyMetric = "conversionRate" | "visits" | "leads";
+export type LeadConversionMonthlyOptions = { year: number; dimension: LeadConversionMonthlyDimension; metric: LeadConversionMonthlyMetric };
+export type LeadConversionMonthlyComparison = {
+  previousMonthKey: string;
+  currentValue: number | null;
+  previousValue: number | null;
+  delta: number | null;
+  relativeChange: number | null;
+  dayCount: number;
+  currentDates: string[];
+  previousDates: string[];
+  currentVisits: number;
+  currentLeads: number;
+  previousVisits: number;
+  previousLeads: number;
+};
+export type LeadConversionMonthlyCell = {
+  monthKey: string;
+  visits: number | null;
+  leads: number | null;
+  conversionRate: number | null;
+  value: number | null;
+  comparison: LeadConversionMonthlyComparison | null;
+};
+export type LeadConversionMonthlyRow = { key: string; label: string; cells: LeadConversionMonthlyCell[] };
 type PreparedRecord = LeadConversionRecord & { brand: string; source: string; sourceLabels: string[] };
 
 const unknownBrand = "Бренд не определён";
@@ -412,4 +438,89 @@ export function buildLeadConversionDiagnostics(records: readonly LeadConversionH
       minVisits: LEAD_CONVERSION_DIAGNOSTIC_MIN_VISITS,
     },
   };
+}
+
+/** Absolute month totals and changes over matched confirmed day numbers are deliberately separate. */
+export function buildLeadConversionMonthly(records: readonly LeadConversionHistoryRecord[], months: LeadConversionMonthCoverage[], filters: LeadConversionFilters, todayIso: string, settings: LeadConversionMonthlyOptions) {
+  const { year, dimension, metric } = settings;
+  const earliestMonth = "2026-04";
+  const confirmedDates = confirmedHistoryDates(months, todayIso);
+  const monthKeys = Number.isInteger(year) && year >= 1000 && year <= 9999
+    ? Array.from({ length: 12 }, (_, index) => `${year}-${String(index + 1).padStart(2, "0")}`).filter((monthKey) => monthKey >= earliestMonth)
+    : [];
+  const columns = monthKeys.map((monthKey) => {
+    const calendarDates = monthDates(monthKey);
+    const dates = calendarDates.filter((date) => confirmedDates.has(date));
+    return {
+      monthKey,
+      coveredDays: dates.length,
+      expectedDays: validDate(todayIso) ? calendarDates.filter((date) => date < todayIso).length : 0,
+      isComplete: dates.length === calendarDates.length,
+    };
+  });
+  const pairedDates = monthKeys.map((monthKey) => {
+    const [calendarYear, month] = monthKey.split("-").map(Number);
+    const previousMonthKey = new Date(Date.UTC(calendarYear, month - 2, 1)).toISOString().slice(0, 7);
+    const currentDates = previousMonthKey < earliestMonth ? [] : monthDates(monthKey).filter((date) =>
+      confirmedDates.has(date) && confirmedDates.has(`${previousMonthKey}-${date.slice(8)}`));
+    const previousDates = currentDates.map((date) => `${previousMonthKey}-${date.slice(8)}`);
+    return { previousMonthKey, currentDates, previousDates, currentSet: new Set(currentDates), previousSet: new Set(previousDates) };
+  });
+  const visibleMonths = new Set(monthKeys);
+  const baselineDates = new Set(pairedDates.flatMap((pair) => pair.previousDates));
+  const neededMonths = new Set([...monthKeys, ...pairedDates.filter((pair) => pair.currentDates.length > 0).map((pair) => pair.previousMonthKey)]);
+  const prepared = prepareHistory(records, filters, todayIso).filter((row) =>
+    (row.city === "МСК" || row.city === "СПБ") && confirmedDates.has(row.date) &&
+    neededMonths.has(row.date.slice(0, 7)) && matchesConversionDimensions(row, filters));
+  const groups = new Map<string, PreparedRecord[]>();
+  const visibleLabels = new Set<string>();
+  for (const record of prepared) {
+    const label = record[dimension];
+    // Keep a vanished prior-period category visible when the current matching days are confirmed zeros.
+    if (visibleMonths.has(record.date.slice(0, 7)) || baselineDates.has(record.date)) visibleLabels.add(label);
+    const values = groups.get(label) ?? [];
+    values.push(record);
+    groups.set(label, values);
+  }
+  const valuesForMetric = (values: LeadConversionTotals) => values[metric];
+  const rows: LeadConversionMonthlyRow[] = [...visibleLabels].map((label) => {
+    const group = groups.get(label)!;
+    const cells = columns.map((column, index): LeadConversionMonthlyCell => {
+      const monthRows = group.filter((row) => row.date.startsWith(`${column.monthKey}-`));
+      const actual = totals(monthRows);
+      const pair = pairedDates[index];
+      let comparison: LeadConversionMonthlyComparison | null = null;
+      if (pair.currentDates.length) {
+        const current = totals(monthRows.filter((row) => pair.currentSet.has(row.date)));
+        const previous = totals(group.filter((row) => pair.previousSet.has(row.date)));
+        const currentValue = valuesForMetric(current);
+        const previousValue = valuesForMetric(previous);
+        const delta = currentValue === null || previousValue === null ? null : currentValue - previousValue;
+        comparison = {
+          previousMonthKey: pair.previousMonthKey,
+          currentValue,
+          previousValue,
+          delta,
+          relativeChange: delta !== null && previousValue !== null && previousValue !== 0 ? delta / previousValue * 100 : null,
+          dayCount: pair.currentDates.length,
+          currentDates: pair.currentDates,
+          previousDates: pair.previousDates,
+          currentVisits: current.visits,
+          currentLeads: current.leads,
+          previousVisits: previous.visits,
+          previousLeads: previous.leads,
+        };
+      }
+      return {
+        monthKey: column.monthKey,
+        visits: column.coveredDays ? actual.visits : null,
+        leads: column.coveredDays ? actual.leads : null,
+        conversionRate: column.coveredDays ? actual.conversionRate : null,
+        value: column.coveredDays ? valuesForMetric(actual) : null,
+        comparison,
+      };
+    });
+    return { key: dimensionKey(label), label, cells };
+  }).sort((a, b) => b.cells.reduce((sum, cell) => sum + (cell.visits ?? 0), 0) - a.cells.reduce((sum, cell) => sum + (cell.visits ?? 0), 0) || compareLabel(a.label, b.label));
+  return { year, dimension, metric, months: columns, rows };
 }

@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../src/lib/leadConversion.ts', import.meta.
 const js = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
-const { buildLeadConversionReport, buildLeadConversionAnnual, buildLeadConversionDiagnostics, sortLeadConversionRows, conversionRate, leadConversionRefreshRange, groupLeadConversionSource, LEAD_CONVERSION_VISIBLE_SOURCES } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const { buildLeadConversionReport, buildLeadConversionAnnual, buildLeadConversionDiagnostics, buildLeadConversionMonthly, sortLeadConversionRows, conversionRate, leadConversionRefreshRange, groupLeadConversionSource, LEAD_CONVERSION_VISIBLE_SOURCES } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
 
 const record = (id, visits, leads, overrides = {}) => ({
   id, date: '2026-10-15', city: 'МСК', brand: 'Тестовый бренд', domain: 'example.test', source: 'SEO', visits, leads, ...overrides,
@@ -542,7 +542,7 @@ test('missing or invalid import timestamps cannot confirm complete days or turn 
   }
 });
 
-test('history preparation is reused across annual and diagnostic filters without mutating frozen snapshots', () => {
+test('history preparation is reused across view models and filters without mutating frozen snapshots', () => {
   let brandReads = 0;
   const sourceRow = Object.freeze({ date: '2026-10-01', city: 'МСК', get brand() { brandReads++; return 'Архивный'; }, source: 'SEO', visits: 1000, leads: 10 });
   const records = Object.freeze([sourceRow]);
@@ -554,6 +554,8 @@ test('history preparation is reused across annual and diagnostic filters without
   assert.equal(buildLeadConversionAnnual(records, months, { ...annualFilters, scope: 'СПБ' }, '2026-11-02').rows[0].visits, 0);
   const diagnostics = buildLeadConversionDiagnostics(records, months, annualFilters, '2026-11-02');
   assert.equal(diagnostics.peers.rows[0].currentLeads, 10);
+  const monthly = buildLeadConversionMonthly(records, months, annualFilters, '2026-11-02', { year: 2026, dimension: 'brand', metric: 'leads' });
+  assert.equal(monthly.rows[0].cells.find(cell => cell.monthKey === '2026-10').value, 10);
   assert.equal(brandReads, initialReads);
   assert.equal(Object.prototype.hasOwnProperty.call(sourceRow, 'id'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(sourceRow, 'domain'), false);
@@ -572,4 +574,162 @@ test('peer comparisons use aggregate conversion even when individual attribution
   assert.equal(row.baselineLeads, 11);
   assert.equal(row.status, 'decline');
   assert.equal(row.hypotheticalLeadGap, 11);
+});
+
+const monthlyOptions = { year: 2026, dimension: 'source', metric: 'conversionRate' };
+
+test('monthly source summaries begin in April 2026, retain a missing May and never compare June to April', () => {
+  const records = [
+    record('march', 1000, 100, { date: '2026-03-01' }),
+    record('april-small', 100, 10, { date: '2026-04-01' }),
+    record('april-large', 900, 9, { date: '2026-04-02' }),
+    record('june', 1000, 5, { date: '2026-06-01' }),
+  ];
+  const months = [coverage('2026-03', 1, 31), coverage('2026-04', 1, 30), coverage('2026-06', 1, 30)];
+  const report = buildLeadConversionMonthly(records, months, annualFilters, '2026-12-10', monthlyOptions);
+  assert.deepEqual(report.months.map(month => month.monthKey), ['2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']);
+  assert.equal(report.rows.length, 1);
+  assert.equal(report.rows[0].key, JSON.stringify('Сайт'));
+  const [april, may, june] = report.rows[0].cells;
+  assert.equal(april.visits, 1000);
+  assert.equal(april.leads, 19);
+  assert.equal(april.value, 1.9);
+  assert.equal(april.comparison, null);
+  assert.equal(may.visits, null);
+  assert.equal(may.value, null);
+  assert.equal(may.comparison, null);
+  assert.equal(june.value, 0.5);
+  assert.equal(june.comparison, null);
+  assert.equal(report.months[0].isComplete, true);
+  assert.equal(report.months[1].coveredDays, 0);
+});
+
+test('monthly absolute values include all confirmed days while comparisons use matching day numbers in partial months', () => {
+  const records = [
+    record('oct1', 100, 10, { date: '2026-10-01' }), record('oct8', 900, 9, { date: '2026-10-08' }), record('oct20', 1000, 1, { date: '2026-10-20' }),
+    record('nov1', 100, 5, { date: '2026-11-01' }), record('nov8', 900, 0, { date: '2026-11-08' }), record('nov15', 1000, 10, { date: '2026-11-15' }),
+    record('dec1', 100, 2, { date: '2026-12-01' }), record('dec8', 900, 8, { date: '2026-12-08' }), record('dec9-partial', 10000, 500, { date: '2026-12-09' }),
+  ];
+  const months = [coverage('2026-10', 1, 27), coverage('2026-11', 1, 15), coverage('2026-12', 1, 9, '2026-12-09T09:00:00Z')];
+  const report = buildLeadConversionMonthly(records, months, annualFilters, '2026-12-10', monthlyOptions);
+  const cell = month => report.rows[0].cells.find(cell => cell.monthKey === month);
+  assert.equal(cell('2026-10').visits, 2000);
+  assert.equal(cell('2026-10').value, 1);
+  const november = cell('2026-11');
+  assert.equal(november.value, 0.75);
+  assert.equal(november.comparison.dayCount, 15);
+  assert.equal(november.comparison.currentValue, 0.75);
+  assert.equal(november.comparison.previousValue, 1.9);
+  assert.ok(Math.abs(november.comparison.delta + 1.15) < 1e-10);
+  assert.equal(november.comparison.previousDates.at(-1), '2026-10-15');
+  const december = cell('2026-12');
+  assert.equal(december.visits, 1000);
+  assert.equal(december.leads, 10);
+  assert.equal(december.value, 1);
+  assert.equal(december.comparison.dayCount, 8);
+  assert.equal(december.comparison.previousValue, 0.5);
+  assert.equal(december.comparison.delta, 0.5);
+  assert.equal(december.comparison.relativeChange, 100);
+  assert.equal(december.comparison.currentDates.at(-1), '2026-12-08');
+  assert.equal(december.comparison.previousDates.at(-1), '2026-11-08');
+  assert.deepEqual(report.months.slice(-3).map(month => month.coveredDays), [27, 15, 8]);
+  assert.ok(report.months.slice(-3).every(month => !month.isComplete));
+});
+
+test('monthly brand and source views share scope, brand, source and visibility filters and exclude unknown cities', () => {
+  const records = [
+    record('moscow', 100, 10, { date: '2026-04-01', brand: 'АвтоДрайв_МСК' }),
+    record('petersburg', 200, 5, { date: '2026-04-01', brand: 'АвтоДрайв_СПб', city: 'СПБ' }),
+    record('maps', 300, 20, { date: '2026-04-01', brand: 'АвтоДрайв_МСК', source: 'ya' }),
+    record('other', 400, 10, { date: '2026-04-01', brand: 'Другой' }),
+    record('hidden', 10000, 500, { date: '2026-04-01', brand: 'Скрытый', source: 'Telegram' }),
+    record('unknown', 5000, 50, { date: '2026-04-01', brand: 'Без города', city: 'Не определён' }),
+  ];
+  const months = [coverage('2026-04', 1, 30)];
+  const source = buildLeadConversionMonthly(records, months, annualFilters, '2026-12-10', monthlyOptions);
+  assert.deepEqual(source.rows.map(row => row.label).sort(), ['Сайт', 'Яндекс Карты'].sort());
+  assert.equal(source.rows.find(row => row.label === 'Сайт').cells[0].visits, 700);
+  const brands = buildLeadConversionMonthly(records, months, annualFilters, '2026-12-10', { ...monthlyOptions, dimension: 'brand' });
+  assert.ok(brands.rows.some(row => row.key === JSON.stringify('АвтоДрайв · СПБ')));
+  assert.ok(brands.rows.every(row => !/Скрытый|Без города/.test(row.label)));
+  const selected = buildLeadConversionMonthly(records, months, { ...annualFilters, brand: JSON.stringify('АвтоДрайв · МСК'), source: JSON.stringify('Сайт') }, '2026-12-10', { ...monthlyOptions, dimension: 'brand' });
+  assert.equal(selected.rows.length, 1);
+  assert.equal(selected.rows[0].cells[0].visits, 100);
+  const city = buildLeadConversionMonthly(records, months, { ...annualFilters, scope: 'СПБ' }, '2026-12-10', { ...monthlyOptions, dimension: 'brand' });
+  assert.equal(city.rows.length, 1);
+  assert.equal(city.rows[0].label, 'АвтоДрайв · СПБ');
+  assert.equal(city.rows[0].cells[0].leads, 5);
+});
+
+test('monthly metric changes use their own units and retain zero counts without infinite relative changes', () => {
+  const records = [
+    record('april', 100, 10, { date: '2026-04-01' }), record('may', 200, 10, { date: '2026-05-01' }),
+    record('zero-apr', 0, 0, { date: '2026-04-01', source: 'ya' }), record('zero-may', 100, 0, { date: '2026-05-01', source: 'ya' }),
+  ];
+  const months = [coverage('2026-04', 1, 30), coverage('2026-05', 1, 31)];
+  const conversion = buildLeadConversionMonthly(records, months, annualFilters, '2026-12-10', monthlyOptions);
+  const site = conversion.rows.find(row => row.label === 'Сайт');
+  assert.equal(site.cells[1].comparison.delta, -5);
+  assert.equal(site.cells[1].comparison.relativeChange, -50);
+  const maps = conversion.rows.find(row => row.label === 'Яндекс Карты');
+  assert.equal(maps.cells[0].visits, 0);
+  assert.equal(maps.cells[0].leads, 0);
+  assert.equal(maps.cells[0].value, null);
+  assert.equal(maps.cells[1].value, 0);
+  assert.equal(maps.cells[1].comparison.delta, null);
+  const visits = buildLeadConversionMonthly(records, months, annualFilters, '2026-12-10', { ...monthlyOptions, metric: 'visits' });
+  assert.equal(visits.rows.find(row => row.label === 'Сайт').cells[1].value, 200);
+  assert.equal(visits.rows.find(row => row.label === 'Сайт').cells[1].comparison.delta, 100);
+  assert.equal(visits.rows.find(row => row.label === 'Сайт').cells[1].comparison.relativeChange, 100);
+  assert.equal(visits.rows.find(row => row.label === 'Яндекс Карты').cells[1].comparison.relativeChange, null);
+  const leads = buildLeadConversionMonthly(records, months, annualFilters, '2026-12-10', { ...monthlyOptions, metric: 'leads' });
+  assert.equal(leads.rows.find(row => row.label === 'Сайт').cells[1].value, 10);
+  assert.equal(leads.rows.find(row => row.label === 'Сайт').cells[1].comparison.delta, 0);
+  assert.equal(leads.rows.find(row => row.label === 'Сайт').cells[1].comparison.relativeChange, 0);
+});
+
+test('January monthly comparison can use the previous December without showing it as a column', () => {
+  const records = [record('dec', 100, 10, { date: '2026-12-01' }), record('jan', 100, 5, { date: '2027-01-01' })];
+  const months = [coverage('2026-12', 1, 31), coverage('2027-01', 1, 15, '2027-01-16T09:00:00Z')];
+  const report = buildLeadConversionMonthly(records, months, annualFilters, '2027-01-16', { ...monthlyOptions, year: 2027 });
+  assert.equal(report.months.length, 12);
+  assert.equal(report.months[0].monthKey, '2027-01');
+  assert.equal(report.rows[0].cells[0].comparison.previousMonthKey, '2026-12');
+  assert.equal(report.rows[0].cells[0].comparison.dayCount, 15);
+  assert.equal(report.rows[0].cells[0].comparison.delta, -5);
+  assert.equal(report.rows[0].cells[1].value, null);
+  const old = buildLeadConversionMonthly(records, months, annualFilters, '2027-01-16', { ...monthlyOptions, year: 2025 });
+  assert.deepEqual(old.months, []);
+  assert.deepEqual(old.rows, []);
+});
+
+test('confirmed January retains vanished December brands and sources as zero counts with negative matched changes', () => {
+  const records = [
+    record('lost-brand', 100, 10, { date: '2026-12-01', brand: 'Исчезнувший бренд' }),
+    record('stable-old', 100, 5, { date: '2026-12-01', brand: 'Работающий бренд' }),
+    record('stable-current', 200, 15, { date: '2027-01-01', brand: 'Работающий бренд' }),
+    record('lost-source', 300, 30, { date: '2026-12-01', brand: 'Карты', source: 'ya' }),
+    record('arbitrary-old', 500, 50, { date: '2026-11-01', brand: 'Давняя история', source: 'direct8' }),
+  ];
+  const months = [coverage('2026-11', 1, 30), coverage('2026-12', 1, 31), coverage('2027-01', 1, 8, '2027-01-09T09:00:00Z')];
+  const brands = buildLeadConversionMonthly(records, months, annualFilters, '2027-01-09', { year: 2027, dimension: 'brand', metric: 'visits' });
+  const vanished = brands.rows.find(row => row.label === 'Исчезнувший бренд · МСК');
+  assert.ok(vanished);
+  assert.equal(vanished.cells[0].value, 0);
+  assert.equal(vanished.cells[0].visits, 0);
+  assert.equal(vanished.cells[0].leads, 0);
+  assert.equal(vanished.cells[0].conversionRate, null);
+  assert.equal(vanished.cells[0].comparison.delta, -100);
+  assert.equal(vanished.cells[0].comparison.relativeChange, -100);
+  assert.equal(vanished.cells[0].comparison.dayCount, 8);
+  assert.ok(brands.rows.every(row => !row.label.startsWith('Давняя история')));
+  const sources = buildLeadConversionMonthly(records, months, annualFilters, '2027-01-09', { year: 2027, dimension: 'source', metric: 'leads' });
+  const vanishedSource = sources.rows.find(row => row.label === 'Яндекс Карты');
+  assert.equal(vanishedSource.cells[0].value, 0);
+  assert.equal(vanishedSource.cells[0].comparison.delta, -30);
+  assert.equal(sources.rows.find(row => row.label === 'Сайт').cells[0].value, 15);
+  const unconfirmedJanuary = buildLeadConversionMonthly(records.filter(row => row.date < '2027-01-01'), months.slice(0, 2), annualFilters, '2027-01-09', { year: 2027, dimension: 'brand', metric: 'visits' });
+  assert.deepEqual(unconfirmedJanuary.rows, []);
+  const beforeApril = buildLeadConversionMonthly([record('march-only', 100, 10, { date: '2026-03-01' })], [coverage('2026-03', 1, 31), coverage('2026-04', 1, 30)], annualFilters, '2026-05-01', { year: 2026, dimension: 'brand', metric: 'visits' });
+  assert.deepEqual(beforeApril.rows, []);
 });
