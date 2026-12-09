@@ -1248,11 +1248,8 @@ function Sidebar({
     { mode: "monthDaily", label: "Месяц по дням", icon: <TrendingUp /> },
     { mode: "week", label: "Неделя", icon: <CalendarDays /> },
     { mode: "admin", label: "Админка", icon: <Save /> },
-    { mode: "sources", label: "Источники", icon: <Target /> },
-    { mode: "brands", label: "Бренды", icon: <TrendingUp /> },
     { mode: "leadConversion", label: "Переход → лид", icon: <Target /> },
     { mode: "demand", label: "Спрос", icon: <TrendingUp /> },
-    { mode: "messages", label: "Сообщения", icon: <MessageSquare /> },
     { mode: "events", label: "События", icon: <TriangleAlert /> },
   ];
 
