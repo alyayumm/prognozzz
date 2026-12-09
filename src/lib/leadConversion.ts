@@ -17,6 +17,45 @@ export type LeadConversionGroup = LeadConversionTotals & {
   sourceCount: number;
 };
 export type LeadConversionFilters = { monthKey: string; scope: LeadConversionScope; brand: string; source: string; visibleSources?: readonly string[] };
+/** History needs no domains, provider IDs or UTM payload; its count grain is date/city/brand/source. */
+export type LeadConversionHistoryRecord = Pick<LeadConversionRecord, "date" | "city" | "brand" | "source" | "rawSource" | "visits" | "leads">;
+export type LeadConversionMonthCoverage = { monthKey: string; ranges: Array<{ fromDate: string; toDate: string }>; updatedAt: string };
+export type LeadConversionAnnualMonthRow = {
+  monthKey: string;
+  visits: number | null;
+  leads: number | null;
+  conversionRate: number | null;
+  recordCount: number | null;
+  coveredDays: number;
+  expectedDays: number;
+  isComplete: boolean;
+  dates: string[];
+};
+export type LeadConversionAnnualRow = Omit<LeadConversionAnnualMonthRow, "monthKey" | "isComplete"> & {
+  year: number;
+  completedMonths: number;
+  fromDate: string | null;
+  toDate: string | null;
+  coverageUnknown: boolean;
+  months: LeadConversionAnnualMonthRow[];
+};
+export type LeadConversionDiagnosticStatus = "decline" | "stable" | "improved" | "insufficient" | "no-baseline" | "anomaly";
+export type LeadConversionDiagnosticRow = {
+  key: string;
+  city: "МСК" | "СПБ";
+  brand: string;
+  source: string;
+  currentVisits: number;
+  currentLeads: number;
+  currentRate: number | null;
+  baselineVisits: number;
+  baselineLeads: number;
+  baselineRate: number | null;
+  baselineBrandCount: number;
+  deltaPp: number | null;
+  hypotheticalLeadGap: number | null;
+  status: LeadConversionDiagnosticStatus;
+};
 type PreparedRecord = LeadConversionRecord & { brand: string; source: string; sourceLabels: string[] };
 
 const unknownBrand = "Бренд не определён";
@@ -64,11 +103,17 @@ function validDate(date: string): boolean {
 }
 
 /** Group audited channels while preserving the provider labels and every observation. */
-function prepare(record: LeadConversionRecord): PreparedRecord | null {
+function prepare(record: LeadConversionHistoryRecord & Partial<LeadConversionRecord>, dimensions?: Map<string, { brand: string; source: string }>): PreparedRecord | null {
   if (!validDate(record.date) || !Number.isFinite(record.visits) || !Number.isFinite(record.leads) || record.visits < 0 || record.leads < 0) return null;
   const sourceLabel = String(record.source ?? "").trim() || unknownSource;
   const rawSource = String(record.rawSource ?? "").trim();
-  return { ...record, brand: brandWithCity(record.brand, record.city), source: groupLeadConversionSource(sourceLabel, rawSource), rawSource, sourceLabels: [...new Set([sourceLabel, rawSource].filter(Boolean))], domain: String(record.domain ?? "").trim() };
+  const dimensionId = JSON.stringify([record.brand, record.city, sourceLabel, rawSource]);
+  let labels = dimensions?.get(dimensionId);
+  if (!labels) {
+    labels = { brand: brandWithCity(record.brand, record.city), source: groupLeadConversionSource(sourceLabel, rawSource) };
+    dimensions?.set(dimensionId, labels);
+  }
+  return { ...record, id: record.id ?? "", ...labels, rawSource, sourceLabels: [...new Set([sourceLabel, rawSource].filter(Boolean))], domain: String(record.domain ?? "").trim() };
 }
 
 export function conversionRate(leads: number, visits: number): number | null {
@@ -106,7 +151,7 @@ function options(records: PreparedRecord[], dimension: "source" | "brand"): Lead
 }
 
 export function buildLeadConversionReport(records: LeadConversionRecord[], filters: LeadConversionFilters) {
-  const prepared = records.map(prepare);
+  const prepared = records.map((record) => prepare(record));
   const visibleSources = filters.visibleSources === undefined ? null : new Set(filters.visibleSources);
   const monthRows = prepared.filter((row): row is PreparedRecord => row !== null && row.date.startsWith(`${filters.monthKey}-`) && (!visibleSources || visibleSources.has(row.source)));
   const matchesDimensions = (row: PreparedRecord) => (filters.brand === "all" || dimensionKey(row.brand) === filters.brand) &&
@@ -148,4 +193,223 @@ export function leadConversionRefreshRange(monthKey: string, todayIso: string): 
   const [year, month] = monthKey.split("-").map(Number);
   const monthEnd = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
   return { fromDate, toDate: monthEnd < todayIso ? monthEnd : todayIso };
+}
+
+/** This is a visible volume guardrail, not a significance or confidence threshold. */
+export const LEAD_CONVERSION_DIAGNOSTIC_MIN_VISITS = 100;
+
+function daysInMonth(monthKey: string): number {
+  const [year, month] = monthKey.split("-").map(Number);
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function monthDates(monthKey: string): string[] {
+  return Array.from({ length: daysInMonth(monthKey) }, (_, index) => `${monthKey}-${String(index + 1).padStart(2, "0")}`);
+}
+
+function importMoscowDate(updatedAt: string): string | null {
+  // An explicit offset is required: parsing a local timestamp would depend on the viewer's timezone.
+  const timestampText = String(updatedAt ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(timestampText) ||
+    !validDate(timestampText.slice(0, 10))) return null;
+  const timestamp = Date.parse(timestampText);
+  if (!Number.isFinite(timestamp)) return null;
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(timestamp));
+  return ["year", "month", "day"].map((type) => parts.find((part) => part.type === type)?.value).join("-");
+}
+
+function confirmedHistoryDates(months: LeadConversionMonthCoverage[], todayIso: string): Set<string> {
+  const dates = new Set<string>();
+  if (!validDate(todayIso)) return dates;
+  for (const month of months) {
+    if (!validDate(`${month.monthKey}-01`)) continue;
+    const importDate = importMoscowDate(month.updatedAt);
+    if (!importDate) continue;
+    for (const range of month.ranges ?? []) {
+      // A malformed state entry cannot confirm another month or an impossible day.
+      if (!validDate(range.fromDate) || !validDate(range.toDate) || range.fromDate > range.toDate ||
+        !range.fromDate.startsWith(`${month.monthKey}-`) || !range.toDate.startsWith(`${month.monthKey}-`)) continue;
+      // A day imported while still in progress stays partial until a later refresh confirms it.
+      for (const date of monthDates(month.monthKey)) if (date >= range.fromDate && date <= range.toDate && date < todayIso && date < importDate) dates.add(date);
+    }
+  }
+  return dates;
+}
+
+// API snapshots are immutable. Reuse only source preparation; dates and filters are evaluated afresh.
+// Weak keys release the old prepared copy when a refresh replaces the source array.
+const preparedHistoryCache = new WeakMap<readonly LeadConversionHistoryRecord[], readonly PreparedRecord[]>();
+
+function prepareHistory(records: readonly LeadConversionHistoryRecord[], filters: LeadConversionFilters, todayIso: string): PreparedRecord[] {
+  if (!validDate(todayIso)) return [];
+  let prepared = preparedHistoryCache.get(records);
+  if (!prepared) {
+    const dimensions = new Map<string, { brand: string; source: string }>();
+    prepared = records.map((record) => prepare(record, dimensions)).filter((row): row is PreparedRecord => row !== null);
+    preparedHistoryCache.set(records, prepared);
+  }
+  const visibleSources = filters.visibleSources === undefined ? null : new Set(filters.visibleSources);
+  return prepared.filter((row) => row.date < todayIso &&
+    (!visibleSources || visibleSources.has(row.source)) &&
+    (row.city === "Не определён" || filters.scope === "Все" || row.city === filters.scope));
+}
+
+function matchesConversionDimensions(row: PreparedRecord, filters: LeadConversionFilters, includeBrand = true): boolean {
+  return (!includeBrand || filters.brand === "all" || dimensionKey(row.brand) === filters.brand) &&
+    (filters.source === "all" || dimensionKey(row.source) === filters.source);
+}
+
+/** Saved, confirmed history only. Missing periods remain null; an imported empty period is a real zero. */
+export function buildLeadConversionAnnual(records: readonly LeadConversionHistoryRecord[], months: LeadConversionMonthCoverage[], filters: LeadConversionFilters, todayIso: string) {
+  const prepared = prepareHistory(records, filters, todayIso);
+  const dates = confirmedHistoryDates(months, todayIso);
+  const selected = prepared.filter((row) => (row.city === "МСК" || row.city === "СПБ") && matchesConversionDimensions(row, filters));
+  const years = [...new Set([
+    ...prepared.map((row) => Number(row.date.slice(0, 4))),
+    ...months.filter((month) => validDate(`${month.monthKey}-01`) && `${month.monthKey}-01` < todayIso).map((month) => Number(month.monthKey.slice(0, 4))),
+  ])].sort((a, b) => b - a);
+  const rows: LeadConversionAnnualRow[] = years.map((year) => {
+    const monthRows: LeadConversionAnnualMonthRow[] = Array.from({ length: 12 }, (_, index) => {
+      const monthKey = `${year}-${String(index + 1).padStart(2, "0")}`;
+      const calendarDates = monthDates(monthKey);
+      const covered = calendarDates.filter((date) => dates.has(date));
+      const included = selected.filter((row) => row.date.startsWith(`${monthKey}-`) && dates.has(row.date));
+      const values = totals(included);
+      return {
+        monthKey,
+        visits: covered.length ? values.visits : null,
+        leads: covered.length ? values.leads : null,
+        conversionRate: covered.length ? values.conversionRate : null,
+        recordCount: covered.length ? values.recordCount : null,
+        coveredDays: covered.length,
+        expectedDays: validDate(todayIso) ? calendarDates.filter((date) => date < todayIso).length : 0,
+        isComplete: covered.length === calendarDates.length,
+        dates: covered,
+      };
+    });
+    const covered = monthRows.flatMap((month) => month.dates);
+    const values = totals(selected.filter((row) => row.date.startsWith(`${year}-`) && dates.has(row.date)));
+    return {
+      year,
+      visits: covered.length ? values.visits : null,
+      leads: covered.length ? values.leads : null,
+      conversionRate: covered.length ? values.conversionRate : null,
+      recordCount: covered.length ? values.recordCount : null,
+      completedMonths: monthRows.filter((month) => month.isComplete).length,
+      coveredDays: covered.length,
+      expectedDays: monthRows.reduce((sum, month) => sum + month.expectedDays, 0),
+      fromDate: covered[0] ?? null,
+      toDate: covered[covered.length - 1] ?? null,
+      dates: covered,
+      coverageUnknown: selected.some((row) => row.date.startsWith(`${year}-`) && !dates.has(row.date)),
+      months: monthRows,
+    };
+  });
+  return {
+    rows,
+    years,
+    availableDates: [...dates].sort(),
+    options: { brands: options(prepared, "brand"), sources: options(prepared, "source") },
+    coverageUnknown: rows.some((row) => row.coverageUnknown),
+  };
+}
+
+function diagnosticKey(row: PreparedRecord): string {
+  return JSON.stringify([row.city, row.brand, row.source]);
+}
+
+function diagnosticGroups(records: PreparedRecord[]): Map<string, PreparedRecord[]> {
+  const groups = new Map<string, PreparedRecord[]>();
+  for (const row of records) {
+    const key = diagnosticKey(row);
+    const rows = groups.get(key) ?? [];
+    rows.push(row);
+    groups.set(key, rows);
+  }
+  return groups;
+}
+
+function diagnosticRow(key: string, current: PreparedRecord[], baseline: PreparedRecord[]): LeadConversionDiagnosticRow {
+  const reference = current[0] ?? baseline[0];
+  const actual = totals(current);
+  const previous = totals(baseline);
+  // Roistat attribution rows are not individual funnel cohorts. Interpret the summed comparison bases.
+  const anomalous = actual.leads > actual.visits || previous.leads > previous.visits;
+  let status: LeadConversionDiagnosticStatus;
+  let deltaPp: number | null = null;
+  let hypotheticalLeadGap: number | null = null;
+  if (anomalous) status = "anomaly";
+  else if (!baseline.length || previous.visits === 0) status = "no-baseline";
+  else if (actual.visits < LEAD_CONVERSION_DIAGNOSTIC_MIN_VISITS || previous.visits < LEAD_CONVERSION_DIAGNOSTIC_MIN_VISITS) status = "insufficient";
+  else {
+    deltaPp = actual.conversionRate! - previous.conversionRate!;
+    hypotheticalLeadGap = Math.max(0, actual.visits * previous.leads / previous.visits - actual.leads);
+    status = Math.abs(deltaPp) < 1e-10 ? "stable" : deltaPp < 0 ? "decline" : "improved";
+  }
+  return {
+    key,
+    city: reference.city as "МСК" | "СПБ",
+    brand: reference.brand,
+    source: reference.source,
+    currentVisits: actual.visits,
+    currentLeads: actual.leads,
+    currentRate: actual.conversionRate,
+    baselineVisits: previous.visits,
+    baselineLeads: previous.leads,
+    baselineRate: previous.conversionRate,
+    baselineBrandCount: new Set(baseline.map((row) => row.brand)).size,
+    deltaPp,
+    hypotheticalLeadGap,
+    status,
+  };
+}
+
+function sortDiagnostics(rows: LeadConversionDiagnosticRow[]): LeadConversionDiagnosticRow[] {
+  return rows.sort((a, b) => (b.hypotheticalLeadGap ?? -1) - (a.hypotheticalLeadGap ?? -1) ||
+    b.currentVisits - a.currentVisits || compareLabel(`${a.brand} ${a.source}`, `${b.brand} ${b.source}`));
+}
+
+/** Two descriptive comparisons, without significance claims or causal "lost leads" estimates. */
+export function buildLeadConversionDiagnostics(records: readonly LeadConversionHistoryRecord[], months: LeadConversionMonthCoverage[], filters: LeadConversionFilters, todayIso: string) {
+  const confirmedDates = confirmedHistoryDates(months, todayIso);
+  const prepared = prepareHistory(records, filters, todayIso).filter((row) =>
+    (row.city === "МСК" || row.city === "СПБ") && confirmedDates.has(row.date) && matchesConversionDimensions(row, filters, false));
+  const currentDates = [...confirmedDates].filter((date) => date.startsWith(`${filters.monthKey}-`)).sort();
+  const [year, month] = filters.monthKey.split("-").map(Number);
+  const validMonth = validDate(`${filters.monthKey}-01`);
+  const previousMonth = validMonth ? new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7) : "";
+  const currentPairs = currentDates.filter((date) => confirmedDates.has(`${previousMonth}-${date.slice(8)}`));
+  const previousDates = currentPairs.map((date) => `${previousMonth}-${date.slice(8)}`);
+  const pairedCurrentDates = new Set(currentPairs);
+  const pairedPreviousDates = new Set(previousDates);
+  const selectedBrand = (row: PreparedRecord) => matchesConversionDimensions(row, filters);
+  const previousCurrent = diagnosticGroups(prepared.filter((row) => pairedCurrentDates.has(row.date) && selectedBrand(row)));
+  const previousBaseline = diagnosticGroups(prepared.filter((row) => pairedPreviousDates.has(row.date) && selectedBrand(row)));
+  const previousKeys = [...new Set([...previousCurrent.keys(), ...previousBaseline.keys()])];
+  const previousRows = previousKeys.map((key) => diagnosticRow(key, previousCurrent.get(key) ?? [], previousBaseline.get(key) ?? []));
+  const currentSet = new Set(currentDates);
+  const peerPool = prepared.filter((row) => currentSet.has(row.date));
+  const peerCurrent = diagnosticGroups(peerPool.filter(selectedBrand));
+  const peers = [...peerCurrent].map(([key, current]) => {
+    const reference = current[0];
+    const baseline = peerPool.filter((row) => row.city === reference.city && row.source === reference.source && row.brand !== reference.brand);
+    return diagnosticRow(key, current, baseline);
+  });
+  return {
+    previous: {
+      rows: sortDiagnostics(previousRows),
+      dayCount: currentPairs.length,
+      currentDates: currentPairs,
+      previousDates,
+      fromMonth: previousMonth,
+      toMonth: filters.monthKey,
+      minVisits: LEAD_CONVERSION_DIAGNOSTIC_MIN_VISITS,
+    },
+    peers: {
+      rows: sortDiagnostics(peers),
+      dayCount: currentDates.length,
+      currentDates,
+      minVisits: LEAD_CONVERSION_DIAGNOSTIC_MIN_VISITS,
+    },
+  };
 }

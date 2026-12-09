@@ -7,10 +7,12 @@ const LEAD_CONVERSION_STATE_PROPERTY = 'LEAD_CONVERSION_STATE';
 function getLeadConversion_(payload) {
   const month = leadConversionMonth_(payload && payload.monthKey);
   const configured = Boolean(PropertiesService.getScriptProperties().getProperty(CONFIG.roistatApiKeyProperty));
-  let records = [], state = {}, warnings = [];
+  let records = [], state = {}, warnings = [], historyRecords = [], historyState = {};
   try {
-    records = leadConversionReadRecords_().filter((row) => row.date.slice(0, 7) === month);
-    state = leadConversionReadState_()[month] || {};
+    historyRecords = leadConversionReadRecords_();
+    records = historyRecords.filter((row) => row.date.slice(0, 7) === month);
+    historyState = leadConversionReadState_();
+    state = historyState[month] || {};
   } catch (error) {
     warnings.push('Не удалось прочитать сохранённую конверсию. Повторите обновление отчёта.');
   }
@@ -21,7 +23,36 @@ function getLeadConversion_(payload) {
   if (unknownCities) warnings.push('У ' + unknownCities + ' строк город не определён по справочнику школ и UTM. Они показаны отдельно.');
   if (ranges.length > 1) warnings.push('В сохранённых периодах есть разрыв. Обновите месяц целиком для непрерывного покрытия.');
   if (!configured) warnings.push('Подключите Roistat для загрузки визитов и заявок.');
-  return { records: records, coverage: coverage, updatedAt: String(state.updatedAt || ''), warnings: warnings, configured: configured };
+  const snapshot = { records: records, coverage: coverage, updatedAt: String(state.updatedAt || ''), warnings: warnings, configured: configured };
+  if (payload && payload.includeHistory === true) snapshot.history = leadConversionHistory_(historyRecords, historyState);
+  return snapshot;
+}
+
+/** Coverage comes only from confirmed import state, including confirmed empty days. */
+function leadConversionHistory_(records, state) {
+  const monthKeys = Object.create(null);
+  records.forEach((row) => { monthKeys[row.date.slice(0, 7)] = true; });
+  Object.keys(state).forEach((month) => {
+    if (/^\d{4}-\d{2}$/.test(month) && leadConversionDate_(month + '-01')) monthKeys[month] = true;
+  });
+  const months = Object.keys(monthKeys).sort().map((month) => {
+    const saved = state[month] || {};
+    return { monthKey: month, ranges: leadConversionMergeRanges_(saved.ranges || []), updatedAt: String(saved.updatedAt || '') };
+  });
+  // Enrichment has already resolved city and brand. Historical comparisons need
+  // their daily source totals, not repeated domain/UTM variants or import IDs.
+  // Keep both original source labels so the frontend can apply its audited map.
+  const grouped = Object.create(null), historyRecords = [];
+  records.forEach((row) => {
+    const key = JSON.stringify([row.date, row.city, row.brand, row.source, row.rawSource]);
+    if (!grouped[key]) {
+      grouped[key] = { date: row.date, city: row.city, brand: row.brand, source: row.source, rawSource: row.rawSource, visits: 0, leads: 0 };
+      historyRecords.push(grouped[key]);
+    }
+    grouped[key].visits += row.visits;
+    grouped[key].leads += row.leads;
+  });
+  return { records: historyRecords, months: months };
 }
 
 function syncLeadConversion_(payload) {

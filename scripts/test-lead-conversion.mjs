@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../src/lib/leadConversion.ts', import.meta.
 const js = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
-const { buildLeadConversionReport, sortLeadConversionRows, conversionRate, leadConversionRefreshRange, groupLeadConversionSource, LEAD_CONVERSION_VISIBLE_SOURCES } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const { buildLeadConversionReport, buildLeadConversionAnnual, buildLeadConversionDiagnostics, sortLeadConversionRows, conversionRate, leadConversionRefreshRange, groupLeadConversionSource, LEAD_CONVERSION_VISIBLE_SOURCES } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
 
 const record = (id, visits, leads, overrides = {}) => ({
   id, date: '2026-10-15', city: 'МСК', brand: 'Тестовый бренд', domain: 'example.test', source: 'SEO', visits, leads, ...overrides,
@@ -300,4 +300,276 @@ test('refresh ranges end at the selected month end or today and future months ca
   assert.deepEqual(leadConversionRefreshRange('2024-02', '2026-10-28'), { fromDate: '2024-02-01', toDate: '2024-02-29' });
   assert.equal(leadConversionRefreshRange('2026-11', '2026-10-28'), null);
   assert.equal(leadConversionRefreshRange('2026-13', '2026-10-28'), null);
+});
+
+const coverage = (monthKey, fromDay, toDay, updatedAt) => {
+  const [year, month] = monthKey.split('-').map(Number);
+  return { monthKey, updatedAt: updatedAt ?? new Date(Date.UTC(year, month, 1, 6)).toISOString(), ranges: [{ fromDate: `${monthKey}-${String(fromDay).padStart(2, '0')}`, toDate: `${monthKey}-${String(toDay).padStart(2, '0')}` }] };
+};
+const annualFilters = { ...filters, visibleSources: LEAD_CONVERSION_VISIBLE_SOURCES };
+
+test('annual summaries use confirmed completed days, weighted conversion and actual zero separately from missing months', () => {
+  const rows = [
+    record('small', 100, 10, { date: '2025-01-01' }),
+    record('large', 900, 9, { date: '2025-01-02' }),
+    record('missing', 700, 70, { date: '2025-03-01' }),
+    record('today', 500, 100, { date: '2026-10-15' }),
+    record('past', 50, 0, { date: '2026-10-14' }),
+  ];
+  const report = buildLeadConversionAnnual(rows, [coverage('2025-01', 1, 31), coverage('2025-02', 1, 28), coverage('2026-10', 14, 16)], annualFilters, '2026-10-15');
+  const previous = report.rows.find(row => row.year === 2025);
+  assert.equal(previous.visits, 1000);
+  assert.equal(previous.leads, 19);
+  assert.equal(previous.conversionRate, 1.9);
+  assert.equal(previous.completedMonths, 2);
+  assert.equal(previous.coveredDays, 59);
+  assert.equal(previous.expectedDays, 365);
+  assert.equal(previous.months.length, 12);
+  assert.equal(previous.months[1].visits, 0);
+  assert.equal(previous.months[1].leads, 0);
+  assert.equal(previous.months[1].conversionRate, null);
+  assert.equal(previous.months[2].visits, null);
+  assert.equal(previous.months[2].leads, null);
+  assert.equal(previous.coverageUnknown, true);
+  const current = report.rows.find(row => row.year === 2026);
+  assert.equal(current.visits, 50);
+  assert.equal(current.leads, 0);
+  assert.equal(current.conversionRate, 0);
+  assert.equal(current.coveredDays, 1);
+  assert.equal(current.expectedDays, 287);
+  assert.deepEqual(current.dates, ['2026-10-14']);
+  assert.equal(current.months[9].expectedDays, 14);
+  assert.equal(current.months[9].isComplete, false);
+  assert.equal(current.months[10].visits, null);
+  assert.equal(current.months[10].expectedDays, 0);
+});
+
+test('annual history applies city, brand and visible-source filters and offers historical brands without city merging', () => {
+  const input = [
+    record('m1', 100, 5, { date: '2025-10-01', brand: 'АвтоДрайв_МСК' }),
+    record('p1', 200, 8, { date: '2025-10-01', brand: 'АвтоДрайв_СПб', city: 'СПБ' }),
+    record('m2', 300, 9, { date: '2026-10-01', brand: 'АвтоДрайв_МСК', source: 'ya' }),
+    record('hidden', 10000, 700, { date: '2026-10-01', brand: 'Скрытый', source: 'Telegram' }),
+    record('unknown', 9000, 900, { date: '2026-10-01', city: 'Не определён' }),
+  ];
+  const months = [coverage('2025-10', 1, 31), coverage('2026-10', 1, 31)];
+  const report = buildLeadConversionAnnual(input, months, annualFilters, '2026-11-02');
+  assert.equal(report.rows.find(row => row.year === 2025).visits, 300);
+  assert.equal(report.rows.find(row => row.year === 2026).visits, 300);
+  assert.ok(report.options.brands.some(option => option.label === 'АвтоДрайв · СПБ'));
+  assert.ok(report.options.brands.every(option => !option.label.includes('Скрытый')));
+  const source = JSON.stringify('Сайт');
+  const brand = JSON.stringify('АвтоДрайв · СПБ');
+  const selected = buildLeadConversionAnnual(input, months, { ...annualFilters, scope: 'СПБ', source, brand }, '2026-11-02');
+  assert.equal(selected.rows.find(row => row.year === 2025).visits, 200);
+  assert.equal(selected.rows.find(row => row.year === 2026).visits, 0);
+  assert.equal(selected.options.brands.some(option => option.label.endsWith('· МСК')), false);
+});
+
+test('annual coverage unions overlaps, ignores invalid/cross-month ranges and respects leap years', () => {
+  const months = [coverage('2024-02', 1, 20), coverage('2024-02', 15, 29), coverage('2024-02', 30, 31), { monthKey: '2024-02', updatedAt: '', ranges: [{ fromDate: '2024-01-31', toDate: '2024-02-02' }] }];
+  const report = buildLeadConversionAnnual([], months, annualFilters, '2026-01-01');
+  assert.equal(report.rows[0].year, 2024);
+  assert.equal(report.rows[0].coveredDays, 29);
+  assert.equal(report.rows[0].expectedDays, 366);
+  assert.equal(report.rows[0].completedMonths, 1);
+  assert.equal(report.rows[0].months[1].visits, 0);
+  assert.equal(report.rows[0].coverageUnknown, false);
+  const unknown = buildLeadConversionAnnual([record('unconfirmed', 100, 3)], [], annualFilters, '2026-11-01');
+  assert.equal(unknown.rows[0].visits, null);
+  assert.equal(unknown.coverageUnknown, true);
+});
+
+test('previous-month diagnostics compare identical confirmed day numbers, excluding today and missing ranges', () => {
+  const input = [
+    record('p1', 100, 10, { date: '2026-09-01' }), record('p2', 900, 9, { date: '2026-09-02' }),
+    record('c1', 100, 1, { date: '2026-10-01' }), record('c2', 900, 4, { date: '2026-10-02' }),
+    record('unmatched-current', 500, 100, { date: '2026-10-03' }),
+    record('unmatched-previous', 500, 100, { date: '2026-09-04' }),
+    record('today', 500, 200, { date: '2026-10-05' }),
+  ];
+  const report = buildLeadConversionDiagnostics(input, [coverage('2026-09', 1, 2), coverage('2026-09', 4, 5), coverage('2026-10', 1, 3), coverage('2026-10', 5, 5)], annualFilters, '2026-10-05');
+  assert.deepEqual(report.previous.currentDates, ['2026-10-01', '2026-10-02']);
+  assert.deepEqual(report.previous.previousDates, ['2026-09-01', '2026-09-02']);
+  assert.equal(report.previous.dayCount, 2);
+  assert.equal(report.previous.fromMonth, '2026-09');
+  assert.equal(report.previous.toMonth, '2026-10');
+  const row = report.previous.rows[0];
+  assert.equal(row.currentVisits, 1000);
+  assert.equal(row.currentLeads, 5);
+  assert.equal(row.currentRate, 0.5);
+  assert.equal(row.baselineVisits, 1000);
+  assert.equal(row.baselineLeads, 19);
+  assert.equal(row.baselineRate, 1.9);
+  assert.ok(Math.abs(row.deltaPp + 1.4) < 1e-10);
+  assert.equal(row.hypotheticalLeadGap, 14);
+  assert.equal(row.status, 'decline');
+});
+
+test('previous-month diagnostics distinguish aggregate anomalies from offset attribution inside a valid summed base', () => {
+  const input = [
+    record('new', 300, 3, { date: '2026-10-01', brand: 'Новый' }),
+    record('low-cur', 99, 1, { date: '2026-10-01', brand: 'Мало' }),
+    record('low-old', 200, 20, { date: '2026-09-01', brand: 'Мало' }),
+    record('anom-cur', 100, 150, { date: '2026-10-01', brand: 'Аномалия' }),
+    record('anom-old', 1000, 20, { date: '2026-09-01', brand: 'Аномалия' }),
+    record('offset-cur', 10, 20, { date: '2026-10-01', brand: 'Смещённая атрибуция' }),
+    record('offset-cur2', 1000, 0, { date: '2026-10-01', brand: 'Смещённая атрибуция' }),
+    record('offset-old', 1000, 100, { date: '2026-09-01', brand: 'Смещённая атрибуция' }),
+  ];
+  const rows = buildLeadConversionDiagnostics(input, [coverage('2026-09', 1, 1), coverage('2026-10', 1, 1)], annualFilters, '2026-10-02').previous.rows;
+  assert.equal(rows.find(row => row.brand.startsWith('Новый')).status, 'no-baseline');
+  assert.equal(rows.find(row => row.brand.startsWith('Мало')).status, 'insufficient');
+  assert.equal(rows.find(row => row.brand.startsWith('Аномалия')).status, 'anomaly');
+  assert.ok(rows.filter(row => !row.brand.startsWith('Смещённая атрибуция')).every(row => row.hypotheticalLeadGap === null && row.deltaPp === null));
+  const offset = rows.find(row => row.brand.startsWith('Смещённая атрибуция'));
+  assert.equal(offset.currentVisits, 1010);
+  assert.equal(offset.currentLeads, 20);
+  assert.equal(offset.status, 'decline');
+  assert.equal(offset.hypotheticalLeadGap, 81);
+});
+
+test('same-source peers exclude the selected brand from the baseline but do not inherit its filter', () => {
+  const input = [
+    record('own', 1000, 10, { date: '2026-10-01', brand: 'А' }),
+    record('peer-small', 100, 10, { date: '2026-10-01', brand: 'Б' }),
+    record('peer-large', 900, 18, { date: '2026-10-01', brand: 'В' }),
+    record('other-source', 10000, 5000, { date: '2026-10-01', brand: 'Г', source: 'ya' }),
+    record('other-city', 10000, 3000, { date: '2026-10-01', brand: 'Д', city: 'СПБ' }),
+    record('unknown-city', 10000, 9000, { date: '2026-10-01', brand: 'Е', city: 'Не определён' }),
+    record('hidden-source', 10000, 8000, { date: '2026-10-01', brand: 'Ж', source: 'Telegram' }),
+    record('unconfirmed', 10000, 9000, { date: '2026-10-02', brand: 'З' }),
+  ];
+  const report = buildLeadConversionDiagnostics(input, [coverage('2026-10', 1, 1)], { ...annualFilters, brand: JSON.stringify('А · МСК') }, '2026-10-03');
+  assert.equal(report.peers.rows.length, 1);
+  assert.equal(report.peers.minVisits, 100);
+  const row = report.peers.rows[0];
+  assert.equal(row.city, 'МСК');
+  assert.equal(row.source, 'Сайт');
+  assert.equal(row.currentRate, 1);
+  assert.equal(row.baselineVisits, 1000);
+  assert.equal(row.baselineLeads, 28);
+  assert.ok(Math.abs(row.baselineRate - 2.8) < 1e-10);
+  assert.equal(row.baselineBrandCount, 2);
+  assert.ok(Math.abs(row.hypotheticalLeadGap - 18) < 1e-10);
+  assert.equal(row.status, 'decline');
+  assert.equal(report.previous.rows.length, 0);
+});
+
+test('peer diagnostics keep shared brand names split by city and rank declines by hypothetical gap', () => {
+  const input = [
+    record('m-own', 1000, 0, { date: '2026-10-01', brand: 'АвтоДрайв_МСК' }),
+    record('m-peer', 1000, 100, { date: '2026-10-01', brand: 'Московский' }),
+    record('p-own', 100, 0, { date: '2026-10-01', brand: 'АвтоДрайв_СПб', city: 'СПБ' }),
+    record('p-peer', 100, 5, { date: '2026-10-01', brand: 'Питерский', city: 'СПБ' }),
+  ];
+  const rows = buildLeadConversionDiagnostics(input, [coverage('2026-10', 1, 1)], annualFilters, '2026-10-02').peers.rows;
+  assert.equal(rows[0].brand, 'АвтоДрайв · МСК');
+  assert.equal(rows[0].hypotheticalLeadGap, 100);
+  assert.equal(rows[1].brand, 'АвтоДрайв · СПБ');
+  assert.equal(rows[1].hypotheticalLeadGap, 5);
+  assert.equal(rows.filter(row => row.status === 'decline').length, 2);
+});
+
+test('diagnostics accept confirmed zero leads and zero conversion as an actual decline, but not zero visits', () => {
+  const input = [
+    record('zero', 100, 0, { date: '2026-10-01', brand: 'Ноль лидов' }),
+    record('previous', 100, 5, { date: '2026-09-01', brand: 'Ноль лидов' }),
+    record('no-visits', 0, 0, { date: '2026-10-01', brand: 'Ноль визитов' }),
+    record('old-visits', 100, 5, { date: '2026-09-01', brand: 'Ноль визитов' }),
+  ];
+  const rows = buildLeadConversionDiagnostics(input, [coverage('2026-09', 1, 1), coverage('2026-10', 1, 1)], annualFilters, '2026-10-02').previous.rows;
+  assert.equal(rows.find(row => row.brand.startsWith('Ноль лидов')).status, 'decline');
+  assert.equal(rows.find(row => row.brand.startsWith('Ноль лидов')).currentRate, 0);
+  assert.equal(rows.find(row => row.brand.startsWith('Ноль визитов')).status, 'insufficient');
+  assert.equal(rows.find(row => row.brand.startsWith('Ноль визитов')).hypotheticalLeadGap, null);
+});
+
+test('month pairing crosses years and never matches impossible dates in a shorter previous month', () => {
+  const january = buildLeadConversionDiagnostics([], [coverage('2025-12', 1, 31), coverage('2026-01', 1, 31)], { ...annualFilters, monthKey: '2026-01' }, '2026-02-01');
+  assert.equal(january.previous.fromMonth, '2025-12');
+  assert.equal(january.previous.dayCount, 31);
+  const march = buildLeadConversionDiagnostics([], [coverage('2024-02', 1, 29), coverage('2024-03', 1, 31)], { ...annualFilters, monthKey: '2024-03' }, '2026-01-01');
+  assert.equal(march.previous.dayCount, 29);
+  assert.equal(march.previous.currentDates.at(-1), '2024-03-29');
+  const future = buildLeadConversionDiagnostics([], [coverage('2026-10', 1, 31)], { ...annualFilters, monthKey: '2026-10' }, '2026-09-30');
+  assert.equal(future.previous.dayCount, 0);
+  assert.equal(future.peers.dayCount, 0);
+});
+
+test('a stale partial import day does not become complete tomorrow without another refresh', () => {
+  const records = [
+    record('eight', 100, 4, { date: '2026-12-08' }),
+    record('nine', 100, 20, { date: '2026-12-09' }),
+    record('ten', 100, 30, { date: '2026-12-10' }),
+  ];
+  const filters = { ...annualFilters, monthKey: '2026-12' };
+  const staleCoverage = [coverage('2026-12', 1, 9, '2026-12-09T09:00:00Z')];
+  const stale = buildLeadConversionAnnual(records, staleCoverage, filters, '2026-12-10');
+  assert.equal(stale.rows[0].visits, 100);
+  assert.equal(stale.rows[0].coveredDays, 8);
+  assert.equal(stale.rows[0].coverageUnknown, true);
+  assert.equal(buildLeadConversionDiagnostics(records, staleCoverage, filters, '2026-12-10').peers.currentDates.at(-1), '2026-12-08');
+  const refreshedCoverage = [coverage('2026-12', 1, 10, '2026-12-10T09:00:00Z')];
+  const refreshed = buildLeadConversionAnnual(records, refreshedCoverage, filters, '2026-12-11');
+  assert.equal(refreshed.rows[0].visits, 200);
+  assert.equal(refreshed.rows[0].leads, 24);
+  assert.equal(refreshed.rows[0].coveredDays, 9);
+  assert.equal(buildLeadConversionDiagnostics(records, refreshedCoverage, filters, '2026-12-11').peers.currentDates.at(-1), '2026-12-09');
+});
+
+test('import completion cutoff follows the Moscow calendar date across UTC midnight boundaries', () => {
+  const records = [record('eight', 100, 4, { date: '2026-12-08' }), record('nine', 100, 20, { date: '2026-12-09' })];
+  const beforeMoscowMidnight = buildLeadConversionAnnual(records, [coverage('2026-12', 1, 9, '2026-12-09T20:59:59Z')], annualFilters, '2026-12-11');
+  assert.equal(beforeMoscowMidnight.rows[0].coveredDays, 8);
+  assert.equal(beforeMoscowMidnight.rows[0].leads, 4);
+  const afterMoscowMidnight = buildLeadConversionAnnual(records, [coverage('2026-12', 1, 9, '2026-12-09T21:00:00Z')], annualFilters, '2026-12-11');
+  assert.equal(afterMoscowMidnight.rows[0].coveredDays, 9);
+  assert.equal(afterMoscowMidnight.rows[0].leads, 24);
+  const earlyMoscowDay = buildLeadConversionAnnual(records, [coverage('2026-12', 1, 9, '2026-12-08T22:30:00Z')], annualFilters, '2026-12-11');
+  assert.equal(earlyMoscowDay.rows[0].coveredDays, 8);
+});
+
+test('missing or invalid import timestamps cannot confirm complete days or turn records into zero history', () => {
+  const records = [record('unconfirmed', 100, 4, { date: '2026-12-08' })];
+  for (const updatedAt of ['', 'not-a-date', '2026-12-45T09:00:00Z']) {
+    const months = [coverage('2026-12', 1, 8, updatedAt)];
+    const annual = buildLeadConversionAnnual(records, months, annualFilters, '2026-12-11');
+    assert.equal(annual.rows[0].visits, null);
+    assert.equal(annual.rows[0].coveredDays, 0);
+    assert.equal(annual.coverageUnknown, true);
+    assert.equal(buildLeadConversionDiagnostics(records, months, { ...annualFilters, monthKey: '2026-12' }, '2026-12-11').peers.dayCount, 0);
+  }
+});
+
+test('history preparation is reused across annual and diagnostic filters without mutating frozen snapshots', () => {
+  let brandReads = 0;
+  const sourceRow = Object.freeze({ date: '2026-10-01', city: 'МСК', get brand() { brandReads++; return 'Архивный'; }, source: 'SEO', visits: 1000, leads: 10 });
+  const records = Object.freeze([sourceRow]);
+  const months = [coverage('2026-10', 1, 31)];
+  const first = buildLeadConversionAnnual(records, months, annualFilters, '2026-11-02');
+  assert.equal(first.rows[0].visits, 1000);
+  const initialReads = brandReads;
+  assert.ok(initialReads > 0);
+  assert.equal(buildLeadConversionAnnual(records, months, { ...annualFilters, scope: 'СПБ' }, '2026-11-02').rows[0].visits, 0);
+  const diagnostics = buildLeadConversionDiagnostics(records, months, annualFilters, '2026-11-02');
+  assert.equal(diagnostics.peers.rows[0].currentLeads, 10);
+  assert.equal(brandReads, initialReads);
+  assert.equal(Object.prototype.hasOwnProperty.call(sourceRow, 'id'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(sourceRow, 'domain'), false);
+  const replacement = Object.freeze([{ ...sourceRow, visits: 2000, leads: 50 }]);
+  assert.equal(buildLeadConversionAnnual(replacement, months, annualFilters, '2026-11-02').rows[0].leads, 50);
+});
+
+test('peer comparisons use aggregate conversion even when individual attribution rows have leads without visits', () => {
+  const records = [
+    { date: '2026-10-01', city: 'МСК', brand: 'А', source: 'SEO', visits: 1000, leads: 0 },
+    { date: '2026-10-01', city: 'МСК', brand: 'Б', source: 'SEO', visits: 1000, leads: 10 },
+    { date: '2026-10-01', city: 'МСК', brand: 'Б', source: 'SEO', visits: 0, leads: 1 },
+  ];
+  const row = buildLeadConversionDiagnostics(records, [coverage('2026-10', 1, 31)], { ...annualFilters, brand: JSON.stringify('А · МСК') }, '2026-11-02').peers.rows[0];
+  assert.equal(row.baselineVisits, 1000);
+  assert.equal(row.baselineLeads, 11);
+  assert.equal(row.status, 'decline');
+  assert.equal(row.hypotheticalLeadGap, 11);
 });

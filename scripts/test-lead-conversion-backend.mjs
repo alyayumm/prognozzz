@@ -62,6 +62,134 @@ test('public snapshot without credentials is an honest read with no writes or pr
   assert.throws(() => f.api.sync({ fromDate: '2026-10-01', toDate: '2026-10-02' }), /Roistat/);
 });
 
+test('optional history returns all saved years while preserving the selected monthly snapshot', () => {
+  const properties = { ROISTAT_API_KEY: 'secret-key', LEAD_CONVERSION_STATE: JSON.stringify({
+    '2026-10': { ranges: [{ fromDate: '2026-10-01', toDate: '2026-10-02' }], updatedAt: '2026-11-02T10:00:00Z', warnings: ['Selected month warning'] },
+    '2025-12': { ranges: [{ fromDate: '2025-12-01', toDate: '2025-12-31' }], updatedAt: '2026-01-01T10:00:00Z', warnings: [] },
+  }) };
+  const f = fixture({ properties, values: [headers, cacheRow('2025-12-15'), cacheRow('2026-10-01')] });
+  const ordinary = plain(f.api.get({ monthKey: '2026-10' }));
+  const extended = plain(f.api.get({ monthKey: '2026-10', includeHistory: true }));
+  const { history, ...monthly } = extended;
+  assert.deepEqual(monthly, ordinary, 'requesting history must not mix other months into the selected month');
+  assert.deepEqual(history.records.map(record => record.date), ['2025-12-15', '2026-10-01']);
+  assert.deepEqual(history.months, [
+    { monthKey: '2025-12', ranges: [{ fromDate: '2025-12-01', toDate: '2025-12-31' }], updatedAt: '2026-01-01T10:00:00Z' },
+    { monthKey: '2026-10', ranges: [{ fromDate: '2026-10-01', toDate: '2026-10-02' }], updatedAt: '2026-11-02T10:00:00Z' },
+  ]);
+  assert.deepEqual(extended.warnings, ordinary.warnings);
+  assert.equal(f.requests.length, 0); assert.equal(f.writes.length, 0); assert.equal(f.stateWrites(), 0);
+});
+
+test('history remains opt-in with a strict boolean and does not change legacy response keys', () => {
+  const f = fixture({ values: [headers, cacheRow('2026-10-01')] });
+  const expected = plain(f.api.get({ monthKey: '2026-10' }));
+  assert.equal(Object.hasOwn(expected, 'history'), false);
+  for (const includeHistory of [undefined, false, 'true', 1, {}]) {
+    assert.deepEqual(plain(f.api.get({ monthKey: '2026-10', includeHistory })), expected);
+  }
+  assert.ok(f.api.get({ monthKey: '2026-10', includeHistory: true }).history);
+});
+
+test('history preserves coverage gaps and confirmed empty days without inventing missing month zeros', () => {
+  const properties = { ROISTAT_API_KEY: 'secret-key', LEAD_CONVERSION_STATE: JSON.stringify({
+    '2026-10': { ranges: [{ fromDate: '2026-10-10', toDate: '2026-10-12' }, { fromDate: '2026-10-01', toDate: '2026-10-02' }, { fromDate: '2026-10-03', toDate: '2026-10-04' }], updatedAt: 'gap' },
+    '2026-09': { ranges: [{ fromDate: '2026-09-01', toDate: '2026-09-30' }], updatedAt: 'empty-confirmed' },
+  }) };
+  const f = fixture({ properties, values: [headers, cacheRow('2026-10-01')] });
+  const result = plain(f.api.get({ monthKey: '2026-10', includeHistory: true }));
+  assert.equal(result.coverage, null);
+  assert.ok(result.warnings.some(warning => /разрыв/.test(warning)));
+  assert.deepEqual(result.history.months, [
+    { monthKey: '2026-09', ranges: [{ fromDate: '2026-09-01', toDate: '2026-09-30' }], updatedAt: 'empty-confirmed' },
+    { monthKey: '2026-10', ranges: [{ fromDate: '2026-10-01', toDate: '2026-10-04' }, { fromDate: '2026-10-10', toDate: '2026-10-12' }], updatedAt: 'gap' },
+  ]);
+  assert.equal(result.history.records.length, 1, 'coverage of an empty day does not create synthetic observations');
+  assert.ok(!result.history.months.some(month => month.monthKey === '2026-08'));
+});
+
+test('older caches without coverage state expose observations with unconfirmed ranges', () => {
+  const f = fixture({ values: [headers.slice(0, 10), cacheRow('2025-12-15'), cacheRow('2026-10-01')] });
+  const result = plain(f.api.get({ monthKey: '2026-10', includeHistory: true }));
+  assert.deepEqual(result.history.months, [
+    { monthKey: '2025-12', ranges: [], updatedAt: '' },
+    { monthKey: '2026-10', ranges: [], updatedAt: '' },
+  ]);
+  assert.equal(result.coverage, null);
+  assert.equal(result.history.records.length, 2);
+  assert.equal(f.requests.length, 0); assert.equal(f.writes.length, 0);
+});
+
+test('unreadable coverage state retains saved observations and the existing monthly warning', () => {
+  const f = fixture({ properties: { ROISTAT_API_KEY: 'secret-key', LEAD_CONVERSION_STATE: '{broken' }, values: [headers, cacheRow('2026-10-01')] });
+  const ordinary = plain(f.api.get({ monthKey: '2026-10' }));
+  const { history, ...monthly } = plain(f.api.get({ monthKey: '2026-10', includeHistory: true }));
+  assert.deepEqual(monthly, ordinary);
+  assert.ok(monthly.warnings.some(warning => /Не удалось прочитать/.test(warning)));
+  assert.equal(history.records.length, 1);
+  assert.deepEqual(history.months, [{ monthKey: '2026-10', ranges: [], updatedAt: '' }]);
+  assert.equal(f.writes.length, 0); assert.equal(f.stateWrites(), 0);
+});
+
+test('history keeps metrics and enriched cities but omits redundant per-row import metadata', () => {
+  const item = [...cacheRow('2026-10-01'), 'autodrive-school', 'spb', 'stale-school-id'];
+  item[4] = 'autodrive-school.ru';
+  const f = fixture({ values: [headers, item] });
+  const result = plain(f.api.get({ monthKey: '2026-10', includeHistory: true }));
+  const record = result.history.records[0];
+  assert.deepEqual(Object.keys(record).sort(), ['date', 'city', 'brand', 'source', 'rawSource', 'visits', 'leads'].sort());
+  assert.equal(record.city, 'СПБ'); assert.equal(record.brand, 'АвтоДрайв_СПб');
+  assert.equal(record.visits, 20); assert.equal(record.leads, 3); assert.equal(record.source, 'SEO'); assert.equal(record.rawSource, 'seo');
+  assert.equal(result.records[0].utmMedium, 'spb', 'monthly records remain fully enriched');
+  assert.equal(result.records[0].schoolId, '949579');
+});
+
+test('history merges domain and UTM variants only after city and brand are resolved, leaving monthly records intact', () => {
+  const first = [...cacheRow('2026-10-01'), 'autodrive-school', 'spb', ''];
+  first[0] = 'first-domain'; first[4] = 'autodrive-school.ru';
+  const second = [...cacheRow('2026-10-01'), '', '', ''];
+  second[0] = 'second-domain'; second[4] = 'autodrive-school-ru.creatium.site'; second[6] = 5; second[7] = 1;
+  const f = fixture({ values: [headers, first, second] });
+  const ordinary = plain(f.api.get({ monthKey: '2026-10' }));
+  const { history, ...monthly } = plain(f.api.get({ monthKey: '2026-10', includeHistory: true }));
+  assert.deepEqual(monthly, ordinary);
+  assert.equal(monthly.records.length, 2);
+  assert.deepEqual(history.records, [{ date: '2026-10-01', city: 'СПБ', brand: 'АвтоДрайв_СПб', source: 'SEO', rawSource: 'seo', visits: 25, leads: 4 }]);
+  assert.equal(f.writes.length, 0); assert.equal(f.stateWrites(), 0); assert.equal(f.requests.length, 0);
+});
+
+test('historical aggregation keeps each day, city, brand and pair of original source labels separate without changing totals', () => {
+  const aggregate = runInNewContext(`${source}\nleadConversionHistory_;`);
+  const base = { id: 'one', date: '2026-10-01', city: 'МСК', brand: 'Бренд', source: 'SEO', rawSource: 'seo', domain: 'one.ru', utmCampaign: 'one', visits: 10, leads: 2 };
+  const records = [
+    base,
+    { ...base, id: 'two', domain: 'two.ru', utmCampaign: 'two', utmMedium: 'new', visits: 20, leads: 3 },
+    { ...base, date: '2026-10-02', visits: 1, leads: 0 },
+    { ...base, city: 'СПБ', visits: 2, leads: 1 },
+    { ...base, brand: 'Другой бренд', visits: 3, leads: 1 },
+    { ...base, source: 'Organic', visits: 4, leads: 1 },
+    { ...base, rawSource: 'organic', visits: 5, leads: 1 },
+  ];
+  const result = plain(aggregate(records, {}));
+  assert.equal(result.records.length, 6);
+  assert.deepEqual(result.records[0], { date: '2026-10-01', city: 'МСК', brand: 'Бренд', source: 'SEO', rawSource: 'seo', visits: 30, leads: 5 });
+  for (const dimension of ['date', 'city', 'brand', 'source', 'rawSource']) {
+    assert.equal(new Set(result.records.map(record => record[dimension])).size, 2, dimension);
+  }
+  for (const metric of ['visits', 'leads']) {
+    assert.equal(result.records.reduce((sum, record) => sum + record[metric], 0), records.reduce((sum, record) => sum + record[metric], 0), metric);
+  }
+});
+
+test('an empty historical read stays read-only and reports disconnected Roistat honestly', () => {
+  const f = fixture({ properties: {} });
+  const result = plain(f.api.get({ monthKey: '2026-10', includeHistory: true }));
+  assert.deepEqual(result.history, { records: [], months: [] });
+  assert.equal(result.configured, false);
+  assert.ok(result.warnings.some(warning => /Подключите Roistat/.test(warning)));
+  assert.equal(f.requests.length, 0); assert.equal(f.writes.length, 0); assert.equal(f.stateWrites(), 0);
+});
+
 test('sync fetches visits and leads together at native source+host grain and Moscow days without CRM filters', () => {
   const f = fixture();
   const data = plain(f.api.sync({ fromDate: '2026-10-01', toDate: '2026-10-02' }));
