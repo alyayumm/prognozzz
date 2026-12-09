@@ -131,7 +131,8 @@
 .conversion-finding-counts { display: flex; flex-wrap: wrap; gap: 6px 24px; color: var(--muted-strong); font-size: 11px; line-height: 1.6; font-variant-numeric: tabular-nums; }
 .conversion-finding-action { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-top: 9px; }
 .conversion-finding-action small { max-width: 64ch; color: var(--muted-strong); font-size: 10px; line-height: 1.6; }
-.conversion-finding-action button { flex-shrink: 0; min-height: 32px; font-size: 11px; }
+.conversion-finding-action button { display: inline-flex; width: auto; flex-shrink: 0; min-height: 38px; font-size: 11px; }
+.lead-conversion-filters > .ghost-button { display: inline-flex; width: auto; }
 .conversion-diagnostic-details { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .conversion-diagnostic-details > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--blue-dark); font-size: 11px; font-weight: 750; cursor: pointer; list-style: none; }
 .conversion-diagnostic-details > summary::-webkit-details-marker { display: none; }
